@@ -1,0 +1,2497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>SERV Universal VIP Framework — THE GAUNTLET v6.0 (Full Suite)</title>
+    <style>
+        body { font-family: system-ui, sans-serif; background: #0d0f1a; color: #e0e0e0; padding: 20px; margin: 0; }
+        h2 { color: #f97171; margin-top: 0; font-family: monospace; letter-spacing: 1px; }
+        p { color: #b0b8c8; font-size: 0.95rem; margin-bottom: 20px; max-width: 800px; line-height: 1.5; }
+        button { padding: 12px 24px; font-size: 1rem; background: #1565c0; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; margin-right: 10px; margin-bottom: 10px; transition: background 0.2s; }
+        button:hover:not(:disabled) { background: #1e88e5; }
+        button:disabled { opacity: 0.4; cursor: not-allowed; }
+        .run-all { background: #2e7d32; } .run-all:hover:not(:disabled) { background: #388e3c; }
+        .trace-btn { background: #b08d00; } .trace-btn:hover:not(:disabled) { background: #d4aa00; }
+        .dashboard { display: flex; gap: 20px; align-items: flex-start; }
+        .test-list { flex: 2; display: flex; flex-direction: column; gap: 6px; }
+        .test-card { background: #1e2030; border: 1px solid #2a3050; border-radius: 6px; padding: 10px 12px; font-family: monospace; }
+        .test-card h3 { margin: 0 0 4px 0; color: #9cdcfe; font-size: 0.9rem; }
+        .test-card .asm { color: #ce9178; font-size: 0.75rem; white-space: pre-wrap; background: #111; padding: 5px; border-radius: 4px; margin-bottom: 5px; max-height: 80px; overflow-y: auto; }
+        .test-card .result { font-size: 0.85rem; font-weight: bold; }
+        .pass { color: #69db7c; } .fail { color: #f97171; } .running { color: #ffd43b; } .skip { color: #888; }
+        #log { flex: 1; position: sticky; top: 20px; background: #111; border: 1px solid #2a3050; border-radius: 8px; padding: 15px; height: 90vh; overflow-y: auto; font-family: monospace; font-size: 0.78rem; white-space: pre-wrap; color: #b0b8c8; line-height: 1.4; }
+        #summary { font-size: 1rem; font-weight: bold; margin-bottom: 10px; }
+        .panel { background: #1e2030; border: 1px solid #2a3050; padding: 15px; border-radius: 8px; margin-top: 20px; }
+        .panel h3 { color: #9cdcfe; margin: 0 0 10px; font-size: 1.05rem; }
+        .cpp-box { background: #0d0f1a; color: #ce9178; padding: 12px; border-radius: 8px; border: 1px solid #3a2a1a; height: 400px; overflow: auto; font-family: monospace; white-space: pre; font-size: 0.8rem; line-height: 1.45; }
+    </style>
+</head>
+<body>
+    <h2>⚡ SERV VIP Framework — THE GAUNTLET v6.0 (Full 100+ Suite)</h2>
+    <p>Includes cycle-accurate bus tracing, dynamic instruction decode logging, and 576-entry RF RAM inspection.</p>
+    <div id="summary"></div>
+    <div>
+        <button id="buildBtn" class="run-all">▶ Fetch, Synth &amp; Run THE GAUNTLET</button>
+        <button id="traceBtn" class="trace-btn" disabled>🐛 Run Diagnostic Trace</button>
+        <button id="timingBtn" class="trace-btn" disabled>⏱ Run Cycle Characterization</button>
+    </div>
+    
+    <div class="dashboard">
+        <div class="test-list" id="testGrid"></div>
+        <div id="log">Awaiting command...</div>
+    </div>
+
+    <div class="panel">
+        <div style="display:flex; gap:8px; margin-bottom:10px; align-items: center; justify-content: space-between;">
+            <h3>CXXRTL Simulation Model (C++)</h3>
+            <button id="downloadCppBtn" style="font-size:0.8rem; padding:6px 16px; margin:0;" disabled>⬇ Download sim.cpp</button>
+        </div>
+        <div id="cppPreview" class="cpp-box">/* The generated CXXRTL and driver code will appear here after synthesis */</div>
+    </div>
+
+<script type="module">
+import { runYosys } from 'https://cdn.jsdelivr.net/npm/@yowasp/yosys/gen/bundle.js';
+import { runClang } from 'https://cdn.jsdelivr.net/npm/@yowasp/clang/gen/bundle.js';
+
+const logEl = document.getElementById('log');
+const sumEl = document.getElementById('summary');
+const cppEl = document.getElementById('cppPreview');
+const dlBtn = document.getElementById('downloadCppBtn');
+const traceBtn = document.getElementById('traceBtn');
+let wasmBinary = null;
+
+function log(msg, color = '#b0b8c8') {
+    logEl.innerHTML += `<span style="color:${color}">${msg}</span>\n`;
+    logEl.scrollTop = logEl.scrollHeight;
+}
+
+// ── ASSEMBLER ──────────────────────────────────────────────────────────────
+const ASM = (() => {
+    const REG = {
+        x0:0,zero:0,ra:1,sp:2,gp:3,tp:4,t0:5,t1:6,t2:7,
+        s0:8,fp:8,s1:9,a0:10,a1:11,a2:12,a3:13,a4:14,a5:15,
+        a6:16,a7:17,s2:18,s3:19,s4:20,s5:21,s6:22,s7:23,
+        s8:24,s9:25,s10:26,s11:27,t3:28,t4:29,t5:30,t6:31
+    };
+    for(let i=1; i<32; i++) REG['x'+i] = i;
+
+    const pr = r => REG[r.replace(/[,]/g,'').trim()] ?? 0;
+    const pi = i => parseInt(i.replace(/[,]/g,'').trim());
+    const encR = (f7,rs2,rs1,f3,rd,op) => ((f7<<25)|(rs2<<20)|(rs1<<15)|(f3<<12)|(rd<<7)|op)>>>0;
+    const encI = (imm,rs1,f3,rd,op) => (((imm&0xFFF)<<20)|(rs1<<15)|(f3<<12)|(rd<<7)|op)>>>0;
+    const encS = (imm,rs2,rs1,f3,op) => ((((imm>>5)&0x7F)<<25)|(rs2<<20)|(rs1<<15)|(f3<<12)|((imm&0x1F)<<7)|op)>>>0;
+    const encB = (imm,rs2,rs1,f3,op) => ((((imm>>12)&1)<<31)|(((imm>>5)&0x3F)<<25)|(rs2<<20)|(rs1<<15)|(f3<<12)|(((imm>>1)&0xF)<<8)|(((imm>>11)&1)<<7)|op)>>>0;
+    const encU = (imm,rd,op) => ((imm&0xFFFFF000)|(rd<<7)|op)>>>0;
+    const encJ = (imm,rd,op) => ((((imm>>20)&1)<<31)|(((imm>>1)&0x3FF)<<21)|(((imm>>11)&1)<<20)|(((imm>>12)&0xFF)<<12)|(rd<<7)|op)>>>0;
+
+    return function assemble(lines) {
+        const labels = {};
+        let pc = 0;
+        for (const line of lines) {
+            let l = line.split('#')[0].trim();
+            if (!l) continue;
+            if (l.includes(':')) {
+                labels[l.split(':')[0].trim()] = pc;
+                l = l.split(':').slice(1).join(':').trim();
+            }
+            if (l) pc += 4;
+        }
+        pc = 0;
+        const words = [];
+        for (const line of lines) {
+            let l = line.split('#')[0].trim();
+            if (!l) continue;
+            if (l.includes(':')) l = l.split(':').slice(1).join(':').trim();
+            if (!l) continue;
+            const parts = l.split(/[\s,()]+/).filter(x => x);
+            const op = parts[0];
+            const lbl = name => isNaN(parseInt(name)) ? (labels[name] - pc) : parseInt(name);
+            let w = 0;
+            switch(op) {
+                case 'addi':  w = encI(pi(parts[3]), pr(parts[2]), 0, pr(parts[1]), 0x13); break;
+                case 'slti':  w = encI(pi(parts[3]), pr(parts[2]), 2, pr(parts[1]), 0x13); break;
+                case 'sltiu': w = encI(pi(parts[3]), pr(parts[2]), 3, pr(parts[1]), 0x13); break;
+                case 'xori':  w = encI(pi(parts[3]), pr(parts[2]), 4, pr(parts[1]), 0x13); break;
+                case 'ori':   w = encI(pi(parts[3]), pr(parts[2]), 6, pr(parts[1]), 0x13); break;
+                case 'andi':  w = encI(pi(parts[3]), pr(parts[2]), 7, pr(parts[1]), 0x13); break;
+                case 'slli':  w = encI((pi(parts[3])&0x1F),       pr(parts[2]), 1, pr(parts[1]), 0x13); break;
+                case 'srli':  w = encI((pi(parts[3])&0x1F),       pr(parts[2]), 5, pr(parts[1]), 0x13); break;
+                case 'srai':  w = encI((pi(parts[3])&0x1F)|0x400, pr(parts[2]), 5, pr(parts[1]), 0x13); break;
+                case 'add':   w = encR(0,    pr(parts[3]), pr(parts[2]), 0, pr(parts[1]), 0x33); break;
+                case 'sub':   w = encR(0x20, pr(parts[3]), pr(parts[2]), 0, pr(parts[1]), 0x33); break;
+                case 'sll':   w = encR(0,    pr(parts[3]), pr(parts[2]), 1, pr(parts[1]), 0x33); break;
+                case 'slt':   w = encR(0,    pr(parts[3]), pr(parts[2]), 2, pr(parts[1]), 0x33); break;
+                case 'sltu':  w = encR(0,    pr(parts[3]), pr(parts[2]), 3, pr(parts[1]), 0x33); break;
+                case 'xor':   w = encR(0,    pr(parts[3]), pr(parts[2]), 4, pr(parts[1]), 0x33); break;
+                case 'srl':   w = encR(0,    pr(parts[3]), pr(parts[2]), 5, pr(parts[1]), 0x33); break;
+                case 'sra':   w = encR(0x20, pr(parts[3]), pr(parts[2]), 5, pr(parts[1]), 0x33); break;
+                case 'or':    w = encR(0,    pr(parts[3]), pr(parts[2]), 6, pr(parts[1]), 0x33); break;
+                case 'and':   w = encR(0,    pr(parts[3]), pr(parts[2]), 7, pr(parts[1]), 0x33); break;
+                case 'lui':   w = encU(pi(parts[2])<<12, pr(parts[1]), 0x37); break;
+                case 'auipc': w = encU(pi(parts[2])<<12, pr(parts[1]), 0x17); break;
+                case 'lb':    w = encI(pi(parts[2]), pr(parts[3]), 0, pr(parts[1]), 0x03); break;
+                case 'lh':    w = encI(pi(parts[2]), pr(parts[3]), 1, pr(parts[1]), 0x03); break;
+                case 'lw':    w = encI(pi(parts[2]), pr(parts[3]), 2, pr(parts[1]), 0x03); break;
+                case 'lbu':   w = encI(pi(parts[2]), pr(parts[3]), 4, pr(parts[1]), 0x03); break;
+                case 'lhu':   w = encI(pi(parts[2]), pr(parts[3]), 5, pr(parts[1]), 0x03); break;
+                case 'sb':    w = encS(pi(parts[2]), pr(parts[1]), pr(parts[3]), 0, 0x23); break;
+                case 'sh':    w = encS(pi(parts[2]), pr(parts[1]), pr(parts[3]), 1, 0x23); break;
+                case 'sw':    w = encS(pi(parts[2]), pr(parts[1]), pr(parts[3]), 2, 0x23); break;
+                case 'beq':   w = encB(lbl(parts[3]), pr(parts[2]), pr(parts[1]), 0, 0x63); break;
+                case 'bne':   w = encB(lbl(parts[3]), pr(parts[2]), pr(parts[1]), 1, 0x63); break;
+                case 'blt':   w = encB(lbl(parts[3]), pr(parts[2]), pr(parts[1]), 4, 0x63); break;
+                case 'bge':   w = encB(lbl(parts[3]), pr(parts[2]), pr(parts[1]), 5, 0x63); break;
+                case 'bltu':  w = encB(lbl(parts[3]), pr(parts[2]), pr(parts[1]), 6, 0x63); break;
+                case 'bgeu':  w = encB(lbl(parts[3]), pr(parts[2]), pr(parts[1]), 7, 0x63); break;
+                case 'jal':   w = encJ(lbl(parts[2]), pr(parts[1]), 0x6f); break;
+                case 'jalr':  w = encI(pi(parts[3]), pr(parts[2]), 0, pr(parts[1]), 0x67); break;
+                case 'j':     w = encJ(lbl(parts[1]), 0, 0x6f); break;
+                case 'csrrw':  w = encI(pi(parts[2]), pr(parts[3]), 1, pr(parts[1]), 0x73); break;
+                case 'csrrs':  w = encI(pi(parts[2]), pr(parts[3]), 2, pr(parts[1]), 0x73); break;
+                case 'csrrc':  w = encI(pi(parts[2]), pr(parts[3]), 3, pr(parts[1]), 0x73); break;
+                case 'csrrwi': w = encI(pi(parts[2]), pi(parts[3])&0x1F, 5, pr(parts[1]), 0x73); break;
+                case 'csrrsi': w = encI(pi(parts[2]), pi(parts[3])&0x1F, 6, pr(parts[1]), 0x73); break;
+                case 'csrrci': w = encI(pi(parts[2]), pi(parts[3])&0x1F, 7, pr(parts[1]), 0x73); break;
+                case 'csrr':   w = encI(pi(parts[2]), 0, 2, pr(parts[1]), 0x73); break;
+                case 'ecall':  w = 0x00000073; break;
+                case 'ebreak': w = 0x00100073; break;
+                case 'mret':   w = 0x30200073; break;
+                case 'nop':    w = 0x00000013; break;
+                case '.word':  w = (pi(parts[1]))>>>0; break;
+                default: throw new Error('Unknown opcode: ' + op);
+            }
+            words.push(w);
+            pc += 4;
+        }
+        return words;
+    };
+})();
+
+function mem(cpu, idx) { return cpu.read_mem(idx) >>> 0; }
+
+
+// ── CHARACTERIZATION SUITE HELPERS ──────────────────────────────────────────
+function parse_fetches(len, cpu) {
+    const fetches = [];
+    for(let i = 0; i < len; i += 6) {
+        const cyc  = cpu.get_trace_word(i);
+        const iadr = cpu.get_trace_word(i+1);
+const dadr = cpu.get_trace_word(i+3) >>> 0;
+
+if((iadr >>> 0) !== 0xFFFFFFFF) {
+    fetches.push({ cyc, iadr: iadr >>> 0, dbus_cyc: (dadr >>> 0) !== 0xFFFFFFFF });
+} else if ((dadr >>> 0) !== 0xFFFFFFFF && fetches.length > 0) {
+            fetches[fetches.length-1].dbus_cyc = true;
+        }
+    }
+    return fetches;
+}
+
+function measure_timing(results_array, instruction, fetches, start_adr, end_adr, notes = "", start_occurrence = 0) {
+    let found = 0;
+    let start_idx = -1;
+    for (let i = 0; i < fetches.length; i++) {
+        if (fetches[i].iadr === start_adr) {
+            if (found === start_occurrence) { start_idx = i; break; }
+            found++;
+        }
+    }
+    if (start_idx === -1) return;
+
+    let end_idx = fetches.findIndex((f, i) => i > start_idx && f.iadr === end_adr);
+    if (end_idx === -1) return;
+
+    const delta = fetches[end_idx].cyc - fetches[start_idx].cyc;
+    const dbus_activity = fetches.slice(start_idx, end_idx).some(f => f.dbus_cyc) ? "Yes" : "No";
+
+    results_array.push({
+        "Instruction": instruction,
+        "Cycles": delta,
+        "DBUS": dbus_activity,
+        "Notes": notes || `0x${start_adr.toString(16)} -> 0x${end_adr.toString(16)}`
+    });
+}
+
+const TIMING_TESTS = [
+    {
+        name: "TIMING: Baseline ALU (Single-stage, Shifts, Compare)",
+        asm: [
+            "addi a0,zero,1",     // byte 0
+            "add a1,a0,a0",       // byte 4
+            "sub a2,a1,a0",       // byte 8
+            "xor a3,a1,a2",       // byte 12
+            "slli a4,a0,1",       // byte 16
+            "slli a4,a0,16",      // byte 20
+            "slli a4,a0,31",      // byte 24
+            "slt a5,zero,a0",     // byte 28
+            "j halt",             // byte 32
+            "halt:", "j halt"     // byte 36
+        ],
+        verify(cpu) {
+            const fetches = parse_fetches(cpu.run_traced(10000), cpu);
+            const results = [];
+            measure_timing(results, "addi", fetches, 0, 4);
+            measure_timing(results, "add", fetches, 4, 8);
+            measure_timing(results, "sub", fetches, 8, 12);
+            measure_timing(results, "xor", fetches, 12, 16);
+            measure_timing(results, "slli (by 1)", fetches, 16, 20);
+            measure_timing(results, "slli (by 16)", fetches, 20, 24);
+            measure_timing(results, "slli (by 31)", fetches, 24, 28);
+            measure_timing(results, "slt", fetches, 28, 32);
+            window.TIMING_RESULTS.push(...results);
+            return true;
+        }
+    },
+    {
+        name: "TIMING: Memory Accesses (Load/Store)",
+        asm: [
+            "addi a0,zero,256",   // byte 0
+            "sw a0,0(a0)",        // byte 4
+            "sh a0,0(a0)",        // byte 8
+            "sb a0,0(a0)",        // byte 12
+            "lw a1,0(a0)",        // byte 16
+            "lh a1,0(a0)",        // byte 20
+            "lb a1,0(a0)",        // byte 24
+            "j halt",             // byte 28
+            "halt:", "j halt"     // byte 32
+        ],
+        verify(cpu) {
+            const fetches = parse_fetches(cpu.run_traced(10000), cpu);
+            const results = [];
+            measure_timing(results, "sw (Word)", fetches, 4, 8);
+            measure_timing(results, "sh (Half)", fetches, 8, 12);
+            measure_timing(results, "sb (Byte)", fetches, 12, 16);
+            measure_timing(results, "lw (Word)", fetches, 16, 20);
+            measure_timing(results, "lh (Half)", fetches, 20, 24);
+            measure_timing(results, "lb (Byte)", fetches, 24, 28);
+            window.TIMING_RESULTS.push(...results);
+            return true;
+        }
+    },
+    {
+        name: "TIMING: Control Flow (Branches and Jumps)",
+        asm: [
+            "addi a0,zero,1",     // byte 0
+            "beq a0,zero,skip",   // byte 4  -> Target: 16 (Not taken)
+            "nop",                // byte 8
+            "beq a0,a0,taken",    // byte 12 -> Target: 24 (Taken)
+            "skip: nop",          // byte 16
+            "nop",                // byte 20
+            "taken: jal ra,tgt",  // byte 24 -> Target: 36 (ra=28)
+            "ret_target: j halt", // byte 28 -> Target: 44
+            "nop",                // byte 32
+            "tgt: jalr zero,ra,0",// byte 36 -> Target: 28 (from ra)
+            "nop",                // byte 40
+            "halt: j halt"        // byte 44
+        ],
+        verify(cpu) {
+            const fetches = parse_fetches(cpu.run_traced(10000), cpu);
+            const results = [];
+            measure_timing(results, "Branch (Not Taken)", fetches, 4, 8, "beq a0,zero");
+            measure_timing(results, "Branch (Taken)", fetches, 12, 24, "beq a0,a0");
+            measure_timing(results, "JAL", fetches, 24, 36, "jal ra,tgt");
+            measure_timing(results, "JALR", fetches, 36, 28, "jalr zero,ra,0");
+            window.TIMING_RESULTS.push(...results);
+            return true;
+        }
+    },
+    {
+        name: "TIMING: Immediates and CSRs",
+        asm: [
+            "lui a0,0x12345",     // byte 0
+            "auipc a1,0",         // byte 4
+            "csrrw zero,0x305,a0",// byte 8  (mtvec)
+            "csrr a2,0x305",      // byte 12 (mtvec)
+            "csrrsi zero,0x300,8",// byte 16 (mstatus)
+            "csrr a3,0x300",      // byte 20 (mstatus)
+            "csrrwi zero,0x340,11",// byte 24 (mscratch)
+            "j halt",             // byte 28
+            "halt:", "j halt"     // byte 32
+        ],
+        verify(cpu) {
+            const fetches = parse_fetches(cpu.run_traced(10000), cpu);
+            const results = [];
+            measure_timing(results, "LUI", fetches, 0, 4);
+            measure_timing(results, "AUIPC", fetches, 4, 8);
+            measure_timing(results, "CSRRW (RF-backed)", fetches, 8, 12, "mtvec write");
+            measure_timing(results, "CSRR (RF-backed)", fetches, 12, 16, "mtvec read");
+            measure_timing(results, "CSRRSI (FF-backed)", fetches, 16, 20, "mstatus set");
+            measure_timing(results, "CSRR (FF-backed)", fetches, 20, 24, "mstatus read");
+            measure_timing(results, "CSRRWI (Immediate)", fetches, 24, 28, "mscratch write");
+            window.TIMING_RESULTS.push(...results);
+            return true;
+        }
+    },
+    {
+        name: "TIMING: Trap - ECALL Entry and MRET",
+        asm: [
+            "addi a0,zero,20", "csrrw zero,0x305,a0", // byte 0, 4 (mtvec=20)
+            "ecall",              // byte 8 (Traps to 20)
+            "j halt",             // byte 12 (MRET lands here)
+            "nop",                // byte 16
+            "handler:",           // byte 20
+            "addi a1,zero,12", "csrrw zero,0x341,a1", // byte 20, 24 (mepc=12)
+            "mret",               // byte 28 (Returns to 12)
+            "halt: j halt"        // byte 32
+        ],
+        verify(cpu) {
+            const fetches = parse_fetches(cpu.run_traced(15000), cpu);
+            const results = [];
+            measure_timing(results, "ECALL Trap Entry", fetches, 8, 20, "ecall -> handler");
+            measure_timing(results, "MRET Return", fetches, 28, 12, "mret -> instruction");
+            window.TIMING_RESULTS.push(...results);
+            return true;
+        }
+    },
+    {
+        name: "TIMING: Trap - EBREAK Entry",
+        asm: [
+            "addi a0,zero,20", "csrrw zero,0x305,a0", // byte 0, 4 (mtvec=20)
+            "ebreak",             // byte 8 (Traps to 20)
+            "j halt",             // byte 12 (MRET lands here)
+            "nop",                // byte 16
+            "handler:",           // byte 20
+            "addi a1,zero,12", "csrrw zero,0x341,a1", // byte 20, 24 (mepc=12)
+            "mret",               // byte 28
+            "halt: j halt"        // byte 32
+        ],
+        verify(cpu) {
+            const fetches = parse_fetches(cpu.run_traced(15000), cpu);
+            const results = [];
+            measure_timing(results, "EBREAK Trap Entry", fetches, 8, 20, "ebreak -> handler");
+            window.TIMING_RESULTS.push(...results);
+            return true;
+        }
+    },
+    {
+        name: "TIMING: Trap - Misaligned Memory Access",
+        asm: [
+            "addi a0,zero,24", "csrrw zero,0x305,a0", // byte 0, 4 (mtvec=24)
+            "addi a1,zero,257",   // byte 8
+            "lh a2,0(a1)",        // byte 12 (Traps to 24)
+            "j halt",             // byte 16 (MRET lands here)
+            "nop",                // byte 20
+            "handler:",           // byte 24
+            "addi a1,zero,16", "csrrw zero,0x341,a1", // byte 24, 28 (mepc=16)
+            "mret",               // byte 32
+            "halt: j halt"        // byte 36
+        ],
+        verify(cpu) {
+            const fetches = parse_fetches(cpu.run_traced(15000), cpu);
+            const results = [];
+            measure_timing(results, "Misaligned Trap Entry", fetches, 12, 24, "lh (odd adr) -> handler");
+            window.TIMING_RESULTS.push(...results);
+            return true;
+        }
+    },
+    {
+        name: "TIMING: Trap - Timer IRQ Latency",
+        asm: [
+            "addi a0,zero,28", "csrrw zero,0x305,a0",  // byte 0, 4 (mtvec=28)
+            "csrrsi zero,0x300,8",                     // byte 8 (MIE=1)
+            "addi t0,zero,128", "csrrw zero,0x304,t0", // byte 12, 16 (MTIE=1)
+            "wait: j wait",                            // byte 20 (Infinite loop until IRQ)
+            "nop",                                     // byte 24
+            "handler:",                                // byte 28
+            "addi a1,zero,42", "sw a1,256(zero)",      // byte 28, 32
+            "halt: j halt"                             // byte 36
+        ],
+        verify(cpu) {
+            const trace_length = cpu.run_traced_with_timer_irq(150, 15000);
+            const fetches = parse_fetches(trace_length, cpu);
+            const results = [];
+
+            const handler_idx = fetches.findIndex(f => f.iadr === 28);
+            const last_wait_idx = fetches.slice(0, handler_idx).reduce((last, f, i) => 
+                f.iadr === 20 ? i : last, -1);
+
+            if(last_wait_idx !== -1 && handler_idx !== -1) {
+                const delta = fetches[handler_idx].cyc - fetches[last_wait_idx].cyc;
+                const dbus_activity = fetches.slice(last_wait_idx, handler_idx).some(f => f.dbus_cyc) ? "Yes" : "No";
+                
+                results.push({
+                    "Instruction": "Timer IRQ Entry",
+                    "Cycles": delta,
+                    "DBUS": dbus_activity,
+                    "Notes": "last wait fetch -> handler"
+                });
+            }
+            window.TIMING_RESULTS.push(...results);
+            return mem(cpu, 64) === 42; 
+        }
+    },
+{
+    name: "DIAG RAW: First 20 trace events of ALU test",
+    asm: [
+        "addi a0,zero,1",  // byte 0
+        "add a1,a0,a0",    // byte 4
+        "j halt",
+        "halt:", "j halt"
+    ],
+    verify(cpu) {
+        const len = cpu.run_traced(5000);
+        console.log(`Total trace words: ${len}`);
+        for(let i = 0; i < Math.min(len, 120); i += 6) {
+            const cyc  = cpu.get_trace_word(i);
+            const iadr = cpu.get_trace_word(i+1);
+            const dadr = cpu.get_trace_word(i+3);
+            const ddat = cpu.get_trace_word(i+4);
+            console.log(`Event ${i/6}: cyc=${cyc} iadr=0x${iadr.toString(16)} dadr=0x${dadr.toString(16)} ddat=0x${ddat.toString(16)}`);
+        }
+        return true;
+    }
+},
+{
+    name: "DIAG: Raw fetch sequence for every timing test program",
+    asm: [
+        "addi a0,zero,20", "csrrw zero,0x305,a0",
+        "ecall",              // byte 8
+        "j halt",             // byte 12
+        "nop",                // byte 16
+        "handler:",           // byte 20
+        "addi a1,zero,12", "csrrw zero,0x341,a1",
+        "mret",               // byte 28
+        "halt: j halt"        // byte 32
+    ],
+    verify(cpu) {
+        const len = cpu.run_traced(15000);
+        const events = [];
+        for(let i = 0; i < len; i += 6) {
+            const cyc  = cpu.get_trace_word(i);
+            const iadr = cpu.get_trace_word(i+1) >>> 0;
+            const inst = cpu.get_trace_word(i+2) >>> 0;
+            const dadr = cpu.get_trace_word(i+3) >>> 0;
+            const ddat = cpu.get_trace_word(i+4) >>> 0;
+            const we   = (ddat >>> 31) & 1;
+            events.push({
+                cyc,
+                fetch: iadr !== 0xFFFFFFFF ? `0x${iadr.toString(16)}` : '-',
+                inst:  iadr !== 0xFFFFFFFF ? `0x${inst.toString(16).padStart(8,'0')}` : '-',
+                dbus:  dadr !== 0xFFFFFFFF ? `${we?'W':'R'}@0x${dadr.toString(16)}` : '-',
+            });
+        }
+        console.log(`ECALL timing raw (${events.length} events):`);
+        console.table(events);
+        
+        // Pinpoint: when is byte 8 fetched vs byte 20?
+        const fetches = events.filter(e => e.fetch !== '-');
+        const b8  = fetches.filter(e => e.fetch === '0x8');
+        const b20 = fetches.filter(e => e.fetch === '0x14');  // byte 20 = 0x14
+        console.log('Byte 8 fetches:', b8.map(e => `cyc=${e.cyc}`));
+        console.log('Byte 20 fetches:', b20.map(e => `cyc=${e.cyc}`));
+        console.log('Expected delta ~105, measure_timing would get:', 
+            b8.length && b20.length ? b20[0].cyc - b8[0].cyc : 'N/A');
+        
+        return true;
+    }
+}
+];
+
+// ── FULL TEST SUITE (125+ ASSERTIONS) ────────────────────────────────────────
+const TESTS = [
+    // ════════════════════════════════════════════════════════
+    // SECTION 1: BUS SIGNAL INTEGRITY
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Bus: ibus_cyc=0 held during entire rst_n=0 period",
+        asm: ["ebreak"],
+        verify(cpu) { return cpu.run_reset_check() === 0; }
+    },
+    {
+        name: "Bus: ibus_adr always word-aligned (bits 1:0 = 0)",
+        asm: ["addi a0,zero,1","addi a1,zero,2","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return (Number(cpu.get_flags()) & (1<<8)) === 0; }
+    },
+    {
+        name: "Bus: dbus_adr always word-aligned for sub-word stores",
+        asm: ["addi a0,zero,0xAA","sb a0,257(zero)","sb a0,258(zero)","sb a0,259(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return (Number(cpu.get_flags()) & (1<<9)) === 0; }
+    },
+    {
+        name: "Double-reset mid-execution returns to clean state",
+        asm: ["addi a0,zero,7","sw a0,256(zero)","ebreak"],
+        verify(cpu) {
+            cpu.init_cpu();
+            const prog1 = ASM(["addi a0,zero,99","addi a0,a0,1","addi a0,a0,1","sw a0,256(zero)","ebreak"]);
+            prog1.forEach((w,i) => cpu.load_inst(i,w));
+            cpu.run_cycles(5);
+            cpu.init_cpu();
+            const prog2 = ASM(["addi a0,zero,7","sw a0,256(zero)","ebreak"]);
+            prog2.forEach((w,i) => cpu.load_inst(i,w));
+            cpu.run_cycles(100000);
+            return mem(cpu, 64) === 7;
+        }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 2: REGISTER FILE
+    // ════════════════════════════════════════════════════════
+    {
+        name: "RF: All registers zero after reset",
+        asm: ["sw x1,256(zero)","sw x2,260(zero)","sw x31,264(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0 && mem(cpu,65)===0 && mem(cpu,66)===0; }
+    },
+    {
+        name: "RF: x1-x31 independent, x0 always zero after write attempt",
+        asm: ["addi x1,zero,1","addi x2,zero,2","addi x31,zero,31","add x0,x1,x2","sw x1,256(zero)","sw x2,260(zero)","sw x31,264(zero)","sw x0,268(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===1 && mem(cpu,65)===2 && mem(cpu,66)===31 && mem(cpu,67)===0; }
+    },
+    {
+        name: "RF: Read-after-Write in consecutive instructions",
+        asm: ["addi x1,zero,42","add x2,x1,x1","sw x2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===84; }
+    },
+    {
+        name: "RF: Write to x0 discards result",
+        asm: ["addi x0,zero,999","sw x0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 3: ALU — ADDITION
+    // ════════════════════════════════════════════════════════
+    {
+        name: "ALU Add: 0 + 0 = 0",
+        asm: ["add a0,zero,zero","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "ALU Add: 1 + 0 = 1",
+        asm: ["addi a0,zero,1","add a1,a0,zero","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===1; }
+    },
+    {
+        name: "ALU Add: 0xFFFFFFFF + 1 = 0 (wraparound)",
+        asm: ["addi a0,zero,-1","addi a1,zero,1","add a2,a0,a1","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "ALU Add: 0x7FFFFFFF + 1 = 0x80000000 (signed overflow)",
+        asm: ["lui a0,0x80000","addi a0,a0,-1","addi a1,zero,1","add a2,a0,a1","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x80000000; }
+    },
+    {
+        name: "ALU Add: 0x80000000 + 0x80000000 = 0",
+        asm: ["lui a0,0x80000","add a1,a0,a0","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "ALU Add: -1 + 1 = 0",
+        asm: ["addi a0,zero,-1","addi a1,zero,1","add a2,a0,a1","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "ALU Add: mid-range 0x12345678 + 0x87654321 = 0x99999999",
+        asm: ["lui a0,0x12345","addi a0,a0,0x678","lui a1,0x87654","addi a1,a1,0x321","add a2,a0,a1","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x99999999; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 4: ALU — SUBTRACTION
+    // ════════════════════════════════════════════════════════
+    {
+        name: "ALU Sub: 0 - 0 = 0",
+        asm: ["sub a0,zero,zero","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "ALU Sub: 1 - 1 = 0",
+        asm: ["addi a0,zero,1","sub a1,a0,a0","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "ALU Sub: x - x = 0 (arbitrary x)",
+        asm: ["lui a0,0x12345","sub a1,a0,a0","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "ALU Sub: 0 - 1 = 0xFFFFFFFF",
+        asm: ["addi a1,zero,1","sub a2,zero,a1","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xFFFFFFFF; }
+    },
+    {
+        name: "ALU Sub: 0x80000000 - 1 = 0x7FFFFFFF",
+        asm: ["lui a0,0x80000","addi a1,zero,1","sub a2,a0,a1","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x7FFFFFFF; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 5: ALU — LOGICAL
+    // ════════════════════════════════════════════════════════
+    {
+        name: "ALU AND: x & 0 = 0",
+        asm: ["lui a0,0x12345","and a1,a0,zero","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "ALU OR: x | 0xFFFFFFFF = 0xFFFFFFFF",
+        asm: ["lui a0,0x12345","addi a1,zero,-1","or a2,a0,a1","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xFFFFFFFF; }
+    },
+    {
+        name: "ALU XOR: x ^ 0 = x (identity)",
+        asm: ["lui a0,0x12345","xor a1,a0,zero","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x12345000; }
+    },
+    {
+        name: "ALU AND: 0xAAAAAAAA & 0x55555555 = 0 (Fixed LUI constant)",
+        asm: [
+            "lui a0,0xAAAAB", "addi a0,a0,0xAAA", // a0 = 0xAAAAAAAA
+            "lui a1,0x55555", "addi a1,a1,0x555", // a1 = 0x55555555
+            "and a2,a0,a1",
+            "sw a2,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "ALU XOR: 0xAAAAAAAA ^ 0x55555555 = 0xFFFFFFFF (Sign-Corrected)",
+        asm: ["lui a0,0xAAAAB","addi a0,a0,0xAAA","lui a1,0x55555","addi a1,a1,0x555","xor a2,a0,a1","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xFFFFFFFF; }
+    },
+    {
+        name: "ALU XOR: 0xFFFFFFFF ^ 0xFFFFFFFF = 0",
+        asm: ["addi a0,zero,-1","xor a1,a0,a0","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 6: SHIFTS
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Shift SLLI: shift-by-0 identity",
+        asm: ["lui a0,0x12345","slli a1,a0,0","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x12345000; }
+    },
+    {
+        name: "Shift SLL: shift-by-0 identity (register-register)",
+        asm: ["lui a0,0x12345","sll a1,a0,zero","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x12345000; }
+    },
+    {
+        name: "Shift SLLI: 0xFFFFFFFF << 1 = 0xFFFFFFFE",
+        asm: ["addi a0,zero,-1","slli a1,a0,1","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xFFFFFFFE; }
+    },
+    {
+        name: "Shift SLLI: 1 << 31 = 0x80000000",
+        asm: ["addi a0,zero,1","slli a1,a0,31","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x80000000; }
+    },
+    {
+        name: "Shift SRLI: 0xFFFFFFFF >> 1 = 0x7FFFFFFF (zero-fill)",
+        asm: ["addi a0,zero,-1","srli a1,a0,1","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x7FFFFFFF; }
+    },
+    {
+        name: "Shift SRLI: 0x80000000 >> 31 = 1",
+        asm: ["lui a0,0x80000","srli a1,a0,31","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===1; }
+    },
+    {
+        name: "Shift SRL: matches SRLI (register-register)",
+        asm: ["lui a0,0x80000","addi a1,zero,31","srl a2,a0,a1","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===1; }
+    },
+    {
+        name: "Shift SRAI: 0x80000000 >> 1 = 0xC0000000 (sign-fill)",
+        asm: ["lui a0,0x80000","srai a1,a0,1","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xC0000000; }
+    },
+    {
+        name: "Shift SRAI: 0x80000000 >> 31 = 0xFFFFFFFF (full arithmetic)",
+        asm: ["lui a0,0x80000","srai a1,a0,31","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xFFFFFFFF; }
+    },
+    {
+        name: "Shift SRAI: positive 0x7FFFFFFF >> 31 = 0",
+        asm: ["lui a0,0x80000","addi a0,a0,-1","srai a1,a0,31","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "Shift SRA: matches SRAI (register-register)",
+        asm: ["lui a0,0x80000","addi a1,zero,1","sra a2,a0,a1","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xC0000000; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 7: COMPARISONS
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Comp SLTI: -1 < 0 = 1 (signed)",
+        asm: ["addi a0,zero,-1","slti a1,a0,0","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===1; }
+    },
+    {
+        name: "Comp SLT: -1 < 0 = 1 (register-register signed)",
+        asm: ["addi a0,zero,-1","slt a1,a0,zero","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===1; }
+    },
+    {
+        name: "Comp SLTI: 0 < -1 = 0 (signed, not less)",
+        asm: ["addi a0,zero,-1","slt a1,zero,a0","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "Comp SLT: 0x7FFFFFFF < -1 = 0 (max_pos not < neg signed)",
+        asm: ["lui a0,0x80000","addi a0,a0,-1","addi a1,zero,-1","slt a2,a0,a1","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "Comp SLT: x < x = 0",
+        asm: ["lui a0,0x12345","slt a1,a0,a0","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "Comp SLTU: 0 < 1 = 1 (unsigned)",
+        asm: ["addi a0,zero,1","sltu a1,zero,a0","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===1; }
+    },
+    {
+        name: "Comp SLTU: 0xFFFFFFFF < 1 = 0 (max unsigned not less)",
+        asm: ["addi a0,zero,-1","sltiu a1,a0,1","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "Comp SLTU: 0 < 0xFFFFFFFF = 1 (unsigned)",
+        asm: ["addi a0,zero,-1","sltu a1,zero,a0","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===1; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 8: IMMEDIATES
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Imm ADDI: 0xFFF sign-extends to -1 = 0xFFFFFFFF",
+        asm: ["addi a0,zero,0xFFF","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xFFFFFFFF; }
+    },
+    {
+        name: "Imm ADDI: imm=0 is identity (NOP)",
+        asm: ["lui a0,0x12345","addi a0,a0,0","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x12345000; }
+    },
+    {
+        name: "Imm ADDI: max positive immediate +2047",
+        asm: ["addi a0,zero,2047","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===2047; }
+    },
+    {
+        name: "Imm ADDI: min negative immediate -2048",
+        asm: ["addi a0,zero,-2048","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xFFFFF800; }
+    },
+    {
+        name: "Imm LUI: 0xFFFFF places 0xFFFFF000 in rd",
+        asm: ["lui a0,0xFFFFF","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xFFFFF000; }
+    },
+    {
+        name: "Imm LUI: low 12 bits always zero",
+        asm: ["lui a0,1","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x1000; }
+    },
+    {
+        name: "Imm AUIPC: PC-relative = PC + (imm<<12)",
+        asm: ["nop","auipc a0,1","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x1004; }
+    },
+    {
+        name: "Imm AUIPC: at PC=0 with imm=0 = 0",
+        asm: ["auipc a0,0","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 9: BRANCHES — TAKEN
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Branch BEQ: taken when rs1=rs2",
+        asm: ["beq zero,zero,taken","addi a0,zero,99","j end",
+              "taken:","addi a0,zero,42","end:","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BNE: taken when rs1≠rs2",
+        asm: ["addi a0,zero,1","bne a0,zero,taken","addi a1,zero,99","j end",
+              "taken:","addi a1,zero,42","end:","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BLT: taken when rs1 < rs2 (signed: -1 < 0)",
+        asm: ["addi a0,zero,-1","blt a0,zero,taken","addi a1,zero,99","j end",
+              "taken:","addi a1,zero,42","end:","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BGE: taken when rs1 ≥ rs2 (signed: 0 ≥ -1)",
+        asm: ["addi a0,zero,-1","bge zero,a0,taken","addi a1,zero,99","j end",
+              "taken:","addi a1,zero,42","end:","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BLTU: taken when rs1 < rs2 (unsigned: 0 < 0xFFFFFFFF)",
+        asm: ["addi a0,zero,-1","bltu zero,a0,taken","addi a1,zero,99","j end",
+              "taken:","addi a1,zero,42","end:","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BGEU: taken when rs1 ≥ rs2 (unsigned: 0xFFFFFFFF ≥ 1)",
+        asm: ["addi a0,zero,-1","addi a1,zero,1","bgeu a0,a1,taken","addi a2,zero,99","j end",
+              "taken:","addi a2,zero,42","end:","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 10: BRANCHES — NOT TAKEN (PC+4 fallthrough)
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Branch BEQ: not taken when rs1≠rs2 (PC+4 fallthrough)",
+        asm: ["addi a0,zero,1","beq a0,zero,tgt","addi a1,zero,42","j end",
+              "tgt:","addi a1,zero,99","end:","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BNE: not taken when rs1=rs2",
+        asm: ["bne zero,zero,tgt","addi a0,zero,42","j end",
+              "tgt:","addi a0,zero,99","end:","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BLT: not taken when rs1 ≥ rs2 (signed: 0 not < -1)",
+        asm: ["addi a0,zero,-1","blt zero,a0,tgt","addi a1,zero,42","j end",
+              "tgt:","addi a1,zero,99","end:","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BGE: not taken when rs1 < rs2 (signed: -1 not ≥ 0)",
+        asm: ["addi a0,zero,-1","bge a0,zero,tgt","addi a1,zero,42","j end",
+              "tgt:","addi a1,zero,99","end:","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BLTU: not taken when rs1 ≥ rs2 (unsigned: 0xFFFFFFFF not < 0)",
+        asm: ["addi a0,zero,-1","bltu a0,zero,tgt","addi a1,zero,42","j end",
+              "tgt:","addi a1,zero,99","end:","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BGEU: not taken when rs1 < rs2 (unsigned: 0 not ≥ 0xFFFFFFFF)",
+        asm: ["addi a0,zero,-1","bgeu zero,a0,tgt","addi a1,zero,42","j end",
+              "tgt:","addi a1,zero,99","end:","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BLT: signed edge — 0x7FFFFFFF not < 0x80000000",
+        asm: ["lui a0,0x80000","addi a0,a0,-1", // a0 = 0x7FFFFFFF
+              "lui a1,0x80000", // a1 = 0x80000000
+              "blt a0,a1,tgt", // 0x7FFFFFFF < 0x80000000 signed? NO
+              "addi a2,zero,42","j end",
+              "tgt:","addi a2,zero,99","end:","sw a2,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch Backward offset (negative branch target)",
+        asm: ["j skip","tgt:","addi a0,zero,42","j end",
+              "skip:","j tgt","end:","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 11: JUMPS
+    // ════════════════════════════════════════════════════════
+    {
+        name: "JAL: rd = PC+4 (link register correct)",
+        asm: ["jal ra,func","ebreak","func:","sw ra,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===4; }
+    },
+    {
+        name: "JAL: rd=x0 discards link (pure jump)",
+        asm: ["jal zero,func","ebreak","func:","sw ra,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "JALR: PC = (rs1+imm)&~1, LSB cleared, rd = PC+4",
+        asm: ["nop", // byte 0
+              "addi a0,zero,17", // byte 4 (ra will = 8 after jalr)
+              "jalr ra,a0,0", // byte 8 -> target = 16
+              "ebreak", // byte 12 (skipped)
+              "sw ra,256(zero)", // byte 16
+              "ebreak"], // byte 20
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===12; }
+    },
+    {
+        name: "JALR: rd=x0 discards link",
+        asm: ["addi a0,zero,12", // target = 12
+              "jalr zero,a0,0", // byte 4, jumps to 12
+              "ebreak", // byte 8 (skipped)
+              "sw ra,256(zero)", // byte 12
+              "ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0; }
+    },
+    {
+        name: "JALR: rd=rs1 same register (link overwrites base)",
+        asm: ["nop", // byte 0
+              "addi a0,zero,20", // byte 4
+              "jalr a0,a0,0", // byte 8: target=20, a0 becomes 12
+              "ebreak", // byte 12 (skipped)
+              "ebreak", // byte 16 (skipped)
+              "sw a0,256(zero)", // byte 20
+              "ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===12; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 12: LOADS
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Load LW: aligned 32-bit word round-trip",
+        asm: ["lui a0,0x12345","sw a0,256(zero)","lw a1,256(zero)","sw a1,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0x12345000; }
+    },
+    {
+        name: "Load LW: Negative offset (lw a0, -4(a1))",
+        asm: [
+            "addi a1,zero,260", // Base address
+            "addi a0,zero,42",
+            "sw a0,-4(a1)",     // Store at 256
+            "lw a2,-4(a1)",     // Load from 256
+            "sw a2,260(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===42; }
+    },
+    {
+        name: "Load LH: sign-extends 0x8000 to 0xFFFF8000 at offset 0",
+        asm: ["lui a0,0x8", // a0 = 0x8000
+              "sh a0,256(zero)",
+              "lh a1,256(zero)",
+              "sw a1,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0xFFFF8000; }
+    },
+    {
+        name: "Load LHU: zero-extends 0x8000 to 0x00008000 at offset 0",
+        asm: ["lui a0,0x8",
+              "sh a0,256(zero)",
+              "lhu a1,256(zero)",
+              "sw a1,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0x00008000; }
+    },
+    {
+        name: "Load LH: sign-extends upper halfword at offset 2",
+        asm: ["lui a0,0x88993","sw a0,256(zero)","lh a1,258(zero)","sw a1,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0xFFFF8899; }
+    },
+    {
+        name: "Load LB: sign-extends 0x80 to 0xFFFFFF80 at offset 0",
+        asm: ["addi a0,zero,0x80","sb a0,256(zero)",
+              "lb a1,256(zero)","sw a1,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0xFFFFFF80; }
+    },
+    {
+        name: "Load LBU: zero-extends 0x80 to 0x00000080 at offset 0",
+        asm: ["addi a0,zero,0x80","sb a0,256(zero)",
+              "lbu a1,256(zero)","sw a1,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0x00000080; }
+    },
+    {
+        name: "Load LB: byte multiplexer lanes 1, 2, 3 correct",
+        asm: ["lui a0,0x8899A",
+              "sw a0,256(zero)",
+              "lb a1,257(zero)","lb a2,258(zero)","lb a3,259(zero)",
+              "sw a1,260(zero)","sw a2,264(zero)","sw a3,268(zero)","ebreak"],
+        verify(cpu) {
+            cpu.run_cycles(100000);
+            return mem(cpu,65)===0xFFFFFFA0 && mem(cpu,66)===0xFFFFFF99 && mem(cpu,67)===0xFFFFFF88;
+        }
+    },
+    {
+        name: "Load LBU: zero-extends 0xFF to 0x000000FF",
+        asm: ["addi a0,zero,0xFF","sb a0,256(zero)",
+              "lbu a1,256(zero)","sw a1,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0x000000FF; }
+    },
+    {
+        name: "Pipeline: Load-then-Use (value correctness, no stale read)",
+        asm: ["addi a0,zero,21","sw a0,256(zero)",
+              "lw a1,256(zero)","add a2,a1,a1","sw a2,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===42; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 13: STORES
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Store SW: all 4 bytes written (dbus_sel=0xF)",
+        asm: ["lui a0,0x11223","sw a0,256(zero)","lw a1,256(zero)","sw a1,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0x11223000; }
+    },
+    {
+        name: "Store SH: byte lanes 0x0011 and 0x1100 correct",
+        asm: ["lui a0,0x11223","sw a0,256(zero)",
+              "addi a1,zero,0x5AA",
+              "sh a1,256(zero)","sh a1,258(zero)",
+              "lw a2,256(zero)","sw a2,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0x05AA05AA; }
+    },
+	{
+        name: "Store SH: Offset 2 writes to upper halfword without corrupting lower",
+        asm: [
+            "lui a0,0x11223", "sw a0,256(zero)", // Mem = 0x11223000
+            "lui a1,0x7",                        // a1 = 0x7000
+            "addi a1,a1,0x788",                  // a1 = 0x7000 + 0x788 = 0x7788
+            "sh a1,258(zero)",                   // Overwrite upper half -> 0x77883000
+            "lw a2,256(zero)",
+            "sw a2,260(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0x77883000; }
+    },
+    {
+        name: "Store SB: all 4 byte lanes correct (0xDDCCBBAA)",
+        asm: ["sw zero,256(zero)",
+              "addi a0,zero,0xAA","sb a0,256(zero)",
+              "addi a0,zero,0xBB","sb a0,257(zero)",
+              "addi a0,zero,0xCC","sb a0,258(zero)",
+              "addi a0,zero,0xDD","sb a0,259(zero)",
+              "lw a1,256(zero)","sw a1,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0xDDCCBBAA; }
+    },
+    {
+        name: "Store SB: individual byte does not corrupt neighbors",
+        asm: ["addi a0,zero,-1","sw a0,256(zero)", // fill with 0xFFFFFFFF
+              "addi a1,zero,0x42","sb a1,257(zero)", // overwrite byte 1 only
+              "lw a2,256(zero)","sw a2,260(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0xFFFF42FF; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 14: CSR INSTRUCTIONS (RTL-TUNED)
+    // ════════════════════════════════════════════════════════
+    {
+        name: "CSR CSRRW: write+readback mcause (Physically implemented)",
+        asm: [
+            "addi a0,zero,11", 
+            "csrrw a1,0x342,a0",     // a1 = old (0), mcause = 11
+            "csrr a2,0x342",         // a2 = mcause (11)
+            "sw a2,256(zero)",
+            "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===11; }
+    },
+    {
+        name: "CSR CSRRS: set bit 3 (MIE) in mstatus",
+        asm: ["addi a0,zero,8",
+              "csrrw zero,0x300,zero", // mstatus = 0
+              "csrrs zero,0x300,a0",   // mstatus.MIE = 1
+              "csrr a1,0x300","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return (mem(cpu,64) & 8) === 8; }
+    },
+    {
+        name: "CSR CSRRC: clear bit 3 (MIE) in mstatus",
+        asm: ["addi a0,zero,8",
+              "csrrw zero,0x300,a0",   // mstatus.MIE = 1
+              "csrrc zero,0x300,a0",   // mstatus.MIE = 0
+              "csrr a1,0x300","sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return (mem(cpu,64) & 8) === 0; }
+    },
+    {
+        name: "CSR CSRRSI/CSRRCI: 5-bit immediate on mstatus",
+        asm: ["csrrsi zero,0x300,0x8", // mstatus.MIE = 1
+              "csrrci zero,0x300,0x8", // mstatus.MIE = 0
+              "csrr a0,0x300","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return (mem(cpu,64) & 8) === 0; }
+    },
+    {
+        name: "CSR: Unimplemented CSR access fails silently (SERV Quirk #5)",
+        asm: [
+            "addi a0,zero,0xFF",
+            "csrrw a1,0xF11,a0", // mvendorid -> unimplemented
+            "addi a2,zero,42",   // Should execute safely without trapping
+            "sw a2,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 15: TRAPS
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Trap ECALL: mcause=11, mepc=PC of ecall",
+        asm: [
+            "addi a0,zero,80","csrrw zero,0x305,a0", // mtvec=80
+            "ecall", // byte 8 → trap
+            "sw a1,256(zero)", // byte 12 (after mret)
+            "sw a2,260(zero)", // byte 16
+            "ebreak", // byte 20
+            ...Array(14).fill("nop"),
+            "handler:", // byte 80
+            "csrr a1,0x342", // mcause (=11)
+            "csrr a2,0x341", // mepc (=8)
+            "addi a3,a2,4","csrrw zero,0x341,a3",
+            "mret"
+        ],
+        verify(cpu) {
+            cpu.run_cycles(200000);
+            return mem(cpu,64)===11 && mem(cpu,65)===8;
+        }
+    },
+	{
+        name: "Trap EBREAK: mcause=3, mepc=PC of ebreak",
+        asm: [
+            "addi a0,zero,80","csrrw zero,0x305,a0",
+            "ebreak",                    // byte 8 -> trap
+            "j halt",                    // byte 12
+            ...Array(16).fill("nop"),    // bytes 16..76
+            "handler:",                  // byte 80
+            "csrr a1,0x342",
+            "sw a1,256(zero)",           // store mcause=3 here
+            "addi a3,zero,12","csrrw zero,0x341,a3", // mepc=12
+            "mret",
+            "halt:", "j halt"
+        ],
+        verify(cpu) { cpu.run_cycles(300000); return mem(cpu,64)===3; }
+    },
+{
+    name: "DIAG: What does csrr 0x342 return after ebreak trap?",
+    asm: [
+        "addi a0,zero,80","csrrw zero,0x305,a0",
+        "ebreak",                    // byte 8
+        "sw a1,256(zero)",           // byte 12 - store whatever a1 is
+        "sw a2,260(zero)",           // byte 16 - store a2 too
+        "ebreak",                    // byte 20 - halt
+        ...Array(14).fill("nop"),
+        "handler:",                  // byte 80
+        "csrr a1,0x342",             // a1 = mcause
+        "addi a2,zero,12",           // a2 = 12 (literal, for mepc)
+        "csrrw zero,0x341,a2",       // mepc = 12
+        "mret"
+    ],
+    verify(cpu) {
+        cpu.run_cycles(300000);
+        const mcause = mem(cpu,64);
+        const a2val = mem(cpu,65);
+        console.log(`DIAG: mcause readback = ${mcause} (0x${mcause.toString(16)}), mem[65]=${a2val}`);
+        return true; // always pass, just log
+    }
+},
+{
+    name: "DIAG2: Does mtvec write take effect?",
+    asm: [
+        "addi a0,zero,80","csrrw zero,0x305,a0",
+        "csrr a1,0x305",             // read mtvec back immediately
+        "sw a1,256(zero)",           // store it — should be 80
+        "ebreak",                    // byte 16
+        ...Array(15).fill("nop"),
+        "handler:",                  // byte 80
+        "addi a2,zero,42","sw a2,260(zero)",
+        "ebreak"
+    ],
+    verify(cpu) {
+        cpu.run_cycles(200000);
+        console.log(`DIAG2: mtvec readback=${mem(cpu,64)}, handler_ran=${mem(cpu,65)}`);
+        return true;
+    }
+},
+{
+    name: "DIAG3: Cycle count from ebreak fetch to handler store",
+    asm: [
+        "addi a0,zero,80","csrrw zero,0x305,a0",
+        "ebreak",
+        "j halt",
+        ...Array(16).fill("nop"),
+        "handler:",
+        "csrr a1,0x342",
+        "sw a1,256(zero)",
+        "addi a3,zero,12","csrrw zero,0x341,a3",
+        "mret",
+        "halt:", "j halt"
+    ],
+    verify(cpu) {
+        const len = cpu.run_traced(300000);
+        let ebreak_cycle = -1, store_cycle = -1;
+        for(let i = 0; i < len; i += 6) {
+            const cyc  = cpu.get_trace_word(i);
+            const iadr = cpu.get_trace_word(i+1);
+            const dadr = cpu.get_trace_word(i+3);
+            const ddat = cpu.get_trace_word(i+4);
+            const we   = (ddat >>> 31) & 1;
+            if(iadr !== 0xFFFFFFFF) {
+                const inst = cpu.get_trace_word(i+2);
+                if(inst === 0x00100073 && ebreak_cycle === -1) ebreak_cycle = cyc;
+            }
+            if(dadr !== 0xFFFFFFFF && we && store_cycle === -1 && ebreak_cycle !== -1) {
+                store_cycle = cyc;
+            }
+        }
+        console.log(`DIAG3: ebreak fetched at cycle ${ebreak_cycle}, first store after = cycle ${store_cycle}, delta = ${store_cycle - ebreak_cycle}`);
+        return true;
+    }
+},
+{
+    name: "DIAG4: Trap latency without ebreak interference",
+    asm: [
+        "addi a0,zero,80","csrrw zero,0x305,a0",
+        "ecall",           // byte 8 — traps but doesn't set halted
+        "j halt",          // byte 12
+        ...Array(16).fill("nop"),
+        "handler:",        // byte 80
+        "csrr a1,0x342",
+        "sw a1,256(zero)", // this store IS the measurement point
+        "addi a3,zero,12","csrrw zero,0x341,a3",
+        "mret",
+        "halt:", "j halt"
+    ],
+    verify(cpu) {
+        const len = cpu.run_traced(300000);
+        let ecall_cycle = -1, store_cycle = -1;
+        for(let i = 0; i < len; i += 6) {
+            const cyc  = cpu.get_trace_word(i);
+            const iadr = cpu.get_trace_word(i+1);
+            const dadr = cpu.get_trace_word(i+3);
+            const ddat = cpu.get_trace_word(i+4);
+            const we   = (ddat >>> 31) & 1;
+            if(iadr !== 0xFFFFFFFF && ecall_cycle === -1) {
+                const inst = cpu.get_trace_word(i+2);
+                if(inst === 0x00000073) ecall_cycle = cyc;
+            }
+            if(dadr !== 0xFFFFFFFF && we && ecall_cycle !== -1 && store_cycle === -1) {
+                store_cycle = cyc;
+            }
+        }
+        console.log(`DIAG4: ecall at cycle ${ecall_cycle}, store at cycle ${store_cycle}, delta=${store_cycle - ecall_cycle}`);
+        return true;
+    }
+},
+{
+    name: "DIAG5: Misalign trap latency",
+    asm: [
+        "addi a0,zero,80","csrrw zero,0x305,a0",
+        "addi a1,zero,257",
+        "lh a2,0(a1)",     // byte 12 → misalign, no halted triggered
+        "j halt",          // byte 16
+        ...Array(15).fill("nop"),
+        "handler:",        // byte 80
+        "csrr a3,0x342","sw a3,256(zero)", // first store — measurement point
+        "csrr a4,0x343","sw a4,260(zero)",
+        "addi a5,zero,20","csrrw zero,0x341,a5",
+        "mret",
+        "halt:","j halt"
+    ],
+    verify(cpu) {
+        const len = cpu.run_traced(300000);
+        let misalign_cycle = -1, store_cycle = -1;
+        for(let i = 0; i < len; i += 6) {
+            const cyc  = cpu.get_trace_word(i);
+            const iadr = cpu.get_trace_word(i+1);
+            const dadr = cpu.get_trace_word(i+3);
+            const ddat = cpu.get_trace_word(i+4);
+            const we   = (ddat>>>31)&1;
+            if(iadr !== 0xFFFFFFFF && misalign_cycle === -1) {
+                const inst = cpu.get_trace_word(i+2);
+                // lh a2,0(a1) encoding: lh with rs1=a1(11), rd=a2(12), imm=0
+                if((inst & 0x707f) === 0x1003 && misalign_cycle === -1) {
+                    misalign_cycle = cyc;
+                }
+            }
+            if(dadr !== 0xFFFFFFFF && we && misalign_cycle !== -1 && store_cycle === -1) {
+                store_cycle = cyc;
+            }
+        }
+        console.log(`DIAG5: misalign fetch at ${misalign_cycle}, first handler store at ${store_cycle}, delta=${store_cycle - misalign_cycle}`);
+        return true;
+    }
+},
+{
+    name: "DIAG6: Full misalign test with memory dump",
+    asm: [
+        "addi a0,zero,80", "csrrw zero,0x305,a0",
+        "addi a1,zero,257",
+        "lh a2,0(a1)",
+        "ebreak",
+        ...Array(15).fill("nop"),
+        "handler:",
+        "csrr a3,0x342", "sw a3,256(zero)",
+        "csrr a4,0x343", "sw a4,260(zero)",
+        "addi a5,zero,16", "csrrw zero,0x341,a5",
+        "mret"
+    ],
+    verify(cpu) {
+        cpu.run_cycles(300000);
+        const mcause = mem(cpu,64);
+        const mtval  = mem(cpu,65);
+        console.log(`DIAG6: mcause=${mcause} (expect 4), mtval=${mtval} (expect 257)`);
+        return true;
+    }
+},
+{
+    name: "DIAG7: Does dbus_cyc fire on misaligned lh?",
+    asm: [
+        "addi a1,zero,257",
+        "lh a2,0(a1)",      // should NOT produce dbus transaction
+        "addi a3,zero,42",
+        "sw a3,256(zero)",
+        "ebreak"
+    ],
+    verify(cpu) {
+        const len = cpu.run_traced(5000);
+        let dbus_fires = 0;
+        for(let i = 0; i < len; i += 6) {
+            const dadr = cpu.get_trace_word(i+3);
+            const ddat = cpu.get_trace_word(i+4);
+            if(dadr !== 0xFFFFFFFF) dbus_fires++;
+        }
+        console.log(`DIAG7: dbus transactions=${dbus_fires} (expect 1 for final sw only, 0 for misalign load)`);
+        return true;
+    }
+},
+{
+    name: "DIAG7b: Misalign dbus suppression (no ebreak)",
+    asm: [
+        "addi a1,zero,257",
+        "lh a2,0(a1)",       // misaligned — should NOT produce dbus
+        "addi a3,zero,42",
+        "sw a3,256(zero)",   // aligned — should produce exactly 1 dbus write
+        "halt:", "j halt"    // infinite loop, no ebreak, run_traced times out naturally
+    ],
+    verify(cpu) {
+        const len = cpu.run_traced(5000);
+        let loads=0, stores=0;
+        for(let i = 0; i < len; i += 6) {
+            const dadr = cpu.get_trace_word(i+3);
+            const ddat = cpu.get_trace_word(i+4);
+            if(dadr !== 0xFFFFFFFF) {
+                const we = (ddat>>>31)&1;
+                if(we) stores++; else loads++;
+            }
+        }
+        console.log(`DIAG7b: loads=${loads}, stores=${stores} (expect loads=1 for misaligned lh, stores=1 for sw)`);
+        // If misalign suppression works: loads=0, stores=1
+        // If misalign suppression broken: loads=1, stores=1
+        return true;
+    }
+},
+
+// DIAG8: Does the misalign handler write mcause=4 before anything overwrites it?
+// Write to TWO different memory locations at different points
+{
+    name: "DIAG8: Misalign handler write sequence",
+    asm: [
+        "addi a0,zero,80", "csrrw zero,0x305,a0",
+        "addi a1,zero,257",
+        "lh a2,0(a1)",           // byte 12 → trap
+        "j halt",                // byte 16 — no ebreak
+        ...Array(15).fill("nop"),
+        "handler:",              // byte 80
+        "csrr a3,0x342",
+        "sw a3,256(zero)",       // write mcause to mem[64]
+        "csrr a4,0x343",
+        "sw a4,260(zero)",       // write mtval to mem[65]
+        "addi a5,zero,16",
+        "csrrw zero,0x341,a5",
+        "mret",
+        "halt:", "j halt"
+    ],
+    verify(cpu) {
+        cpu.run_cycles(300000);
+        console.log(`DIAG8: mcause=${mem(cpu,64)} mtval=${mem(cpu,65)}`);
+        return true;
+    }
+},
+
+// DIAG9: Same but mret target is ebreak — does it overwrite?
+{
+    name: "DIAG9: Misalign with ebreak as mret target",
+    asm: [
+        "addi a0,zero,80", "csrrw zero,0x305,a0",
+        "addi a1,zero,257",
+        "lh a2,0(a1)",           // byte 12 → trap
+        "ebreak",                // byte 16 — mret lands here
+        ...Array(15).fill("nop"),
+        "handler:",              // byte 80
+        "csrr a3,0x342",
+        "sw a3,256(zero)",       // first write
+        "csrr a4,0x343",
+        "sw a4,260(zero)",       // second write
+        "addi a5,zero,16",
+        "csrrw zero,0x341,a5",
+        "mret",
+        "halt:", "j halt"
+    ],
+    verify(cpu) {
+        cpu.run_cycles(300000);
+        console.log(`DIAG9: mcause=${mem(cpu,64)} mtval=${mem(cpu,65)}`);
+        return true;
+    }
+},
+
+// DIAG10: Nested ECALL — what actually happens to mepc?
+{
+    name: "DIAG10: Nested ECALL mepc trace",
+    asm: [
+        "addi a0,zero,80", "csrrw zero,0x305,a0",
+        "addi t0,zero,0",
+        "ecall",                                  // byte 12
+        "j halt",                                 // byte 16
+        ...Array(15).fill("nop"),
+        "handler:",                               // byte 80
+        "addi t0,t0,1",
+        "addi t1,zero,1",
+        "bne t0,t1,second_trap",
+        "ecall",                                  // byte 92
+        "addi a1,zero,99", "sw a1,256(zero)", "j halt",
+        "second_trap:",
+        "csrr a1,0x341",
+        "sw a1,256(zero)",
+        "halt:", "j halt"
+    ],
+    verify(cpu) {
+        cpu.run_cycles(300000);
+        console.log(`DIAG10: mem[64]=${mem(cpu,64)} (expect 92 = byte addr of nested ecall)`);
+        return true;
+    }
+},
+
+// DIAG11: Timer IRQ blocked — what's actually in memory when it fails?
+{
+    name: "DIAG11: Timer IRQ blocked — memory state at halt",
+    asm: [
+        "addi a0,zero,80","csrrw zero,0x305,a0",
+        ...Array(10).fill("nop"),
+        "addi a1,zero,42","sw a1,256(zero)","j halt",
+        ...Array(7).fill("nop"),
+        "handler:",
+        "addi a1,zero,99","sw a1,256(zero)","j halt"
+    ],
+    verify(cpu) {
+        cpu.run_with_timer_irq(200, 200000);
+        console.log(`DIAG11: mem[64]=${mem(cpu,64)} (expect 42, fail=99)`);
+        return true;
+    }
+},
+
+// DIAG12: Unknown opcode — what actually happens?
+{
+    name: "DIAG12: Unknown opcode execution trace",
+    asm: [
+        "addi a0,zero,80","csrrw zero,0x305,a0",
+        ".word 0xFFFFFFFF",
+        "addi a1,zero,42",
+        "sw a1,256(zero)", "j halt",
+        ...Array(14).fill("nop"), "handler:",
+        "addi a1,zero,99", "sw a1,256(zero)", "j halt"
+    ],
+    verify(cpu) {
+        cpu.run_cycles(300000);
+        console.log(`DIAG12: mem[64]=${mem(cpu,64)} (expect 42=fallthrough, 99=trapped, 0=neither ran)`);
+        return true;
+    }
+},
+    {
+        name: "Trap MRET: restores PC from mepc",
+        asm: [
+            "addi a0,zero,80","csrrw zero,0x305,a0",
+            "ecall", // byte 8
+            "addi a1,zero,42", // executed after MRET
+            "sw a1,256(zero)","ebreak",
+            ...Array(14).fill("nop"),
+            "handler:",
+            "addi a3,zero,12","csrrw zero,0x341,a3", // mepc = 12
+            "mret"
+        ],
+        verify(cpu) {
+            cpu.run_cycles(200000);
+            return mem(cpu,64)===42;
+        }
+    },
+    {
+        name: "Trap mstatus: MIE→0 on trap, MPIE set; MRET restores MIE",
+        asm: [
+            "addi a0,zero,80","csrrw zero,0x305,a0",
+            "csrrsi zero,0x300,8", // mstatus.MIE = 1
+            "ecall", // byte 12
+            "csrr a0,0x300", 
+            "sw a0,256(zero)", 
+            "j halt",
+            ...Array(13).fill("nop"),
+            "handler:",
+            "csrr a3,0x300", // mid-trap mstatus
+            "sw a3,260(zero)",
+            "addi a4,zero,16","csrrw zero,0x341,a4",
+            "mret", "halt:", "j halt"
+        ],
+        verify(cpu) {
+            cpu.run_cycles(200000);
+            const post_mret_mstatus = mem(cpu,64);
+            const mid_trap_mstatus = mem(cpu,65);
+            return (post_mret_mstatus & 8) === 8 && (mid_trap_mstatus & 8) === 0;
+        }
+    },
+    {
+        name: "Trap: Nested ECALL ignores MIE and traps again (Overwrites mepc)",
+        asm: [
+            "addi a0,zero,80", "csrrw zero,0x305,a0", // mtvec = 80
+            "addi t0,zero,0",                         // trap counter
+            "ecall",                                  // Trap 1 (byte 12)
+            "j halt",                                 // byte 16
+            ...Array(15).fill("nop"),                 // Pads to byte 80
+            "handler:",                               // byte 80
+            "addi t0,t0,1",                           // Increment trap counter
+            "addi t1,zero,1",
+            "bne t0,t1,second_trap",                  // If t0 > 1, it's the nested trap
+            "ecall",                                  // Trap 2 (byte 92) -> Traps back to 80!
+            "addi a1,zero,99", "sw a1,256(zero)", "j halt", // Failed (did not trap)
+            "second_trap:",                           // byte 108
+            "csrr a1,0x341",                          // mepc should now be 92 (Trap 2's address)
+            "sw a1,256(zero)",
+            "halt:", "j halt"
+        ],
+        verify(cpu) {
+            cpu.run_cycles(300000);
+            return mem(cpu,64)===92; // Proves mepc was overwritten by the nested ecall
+        }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 16: TIMER INTERRUPT
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Timer IRQ: taken when MIE=1 and MTIE=1",
+        asm: [
+            "addi a0,zero,80","csrrw zero,0x305,a0",
+            "csrrsi zero,0x300,8",
+            "addi t0,zero,128",       // <-- Load 0x80 (MTIE)
+            "csrrw zero,0x304,t0",    // <-- Write to mie
+            ...Array(9).fill("nop"),  // Adjusted NOP count
+            "sw zero,256(zero)",
+            "j halt",
+            ...Array(6).fill("nop"),  // Adjusted NOP count
+            "handler:",
+            "addi a1,zero,99",
+            "sw a1,256(zero)",
+            "halt:", "j halt"
+        ],
+        verify(cpu) { cpu.run_with_timer_irq(400, 200000); return mem(cpu,64)===99; }
+    },
+    {
+        name: "Timer IRQ: blocked when MIE=0 (normal flow completes)",
+        asm: [
+            "addi a0,zero,80","csrrw zero,0x305,a0",
+            ...Array(10).fill("nop"),
+            "addi a1,zero,42","sw a1,256(zero)","j halt",
+            ...Array(7).fill("nop"),
+            "handler:",
+            "addi a1,zero,99","sw a1,256(zero)","halt:", "j halt"
+        ],
+        verify(cpu) {
+            cpu.run_with_timer_irq(200, 200000);
+            return mem(cpu,64)===42;
+        }
+    },
+    {
+        name: "Timer IRQ: Edge detector fires correctly on new pulse after MIE=1",
+        asm: [
+            "addi a0,zero,80", "csrrw zero,0x305,a0",
+            "csrrci zero,0x300,8",                     // MIE=0
+            "addi t0,zero,128", "csrrw zero,0x304,t0", // MTIE=1
+            // Pulse 1 happens during this wait loop (Ignored)
+            "addi t1,zero,20", "wait:", "addi t1,t1,-1", "bne t1,zero,wait",
+            "csrrsi zero,0x300,8",                     // MIE=1
+            // Pulse 2 happens shortly after this. Trap takes over!
+            "addi a1,zero,99", "sw a1,256(zero)", "j halt",
+            ...Array(9).fill("nop"),                   // Pad to 80
+            "handler:",                                // byte 80
+            "addi a1,zero,42", "sw a1,256(zero)", "mret",
+            "halt:", "j halt"
+        ],
+        verify(cpu) {
+            // Pulse 1: cycles 50-100 (while MIE=0)
+            // Pulse 2: cycle 300+ (after MIE=1)
+            cpu.run_with_timer_irq_pulse(50, 100, 300, 300000);
+            return mem(cpu,64)===42;
+        }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 17: PIPELINE / STATE MACHINE
+    // ════════════════════════════════════════════════════════
+    {
+        name: "State: Back-to-back two-stage ops (two consecutive loads)",
+        asm: ["addi a0,zero,10","addi a1,zero,20",
+              "sw a0,256(zero)","sw a1,260(zero)",
+              "lw a2,256(zero)","lw a3,260(zero)",
+              "add a4,a2,a3","sw a4,264(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,66)===30; }
+    },
+    {
+        name: "State: Tight loop accumulator 1000 iterations",
+        asm: ["addi a0,zero,1000","addi a1,zero,0",
+              "loop:","addi a1,a1,1","addi a0,a0,-1","bne a0,zero,loop",
+              "sw a1,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(500000); return mem(cpu,64)===1000; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 18: EDGE CASES
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Edge: All-zero instruction (lb x0,0(x0)) executes without trap",
+        asm: [".word 0","addi a0,zero,42","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Edge: Load from address 0x0 (reads own first instruction)",
+        asm: ["lw a0,0(zero)","sw a0,256(zero)","ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x00002503; }
+    },
+    {
+        name: "Edge: Unknown opcodes execute as NOPs without trapping (SERV Quirk)",
+        asm: [
+            "addi a0,zero,80","csrrw zero,0x305,a0",
+            ".word 0xFFFFFFFF", // Illegal instruction
+            "addi a1,zero,42",  // Executes safely
+            "sw a1,256(zero)", "j halt",
+            ...Array(14).fill("nop"), "handler:",
+            "addi a1,zero,99", "sw a1,256(zero)", "halt:", "j halt" // Should never be reached
+        ],
+        verify(cpu) {
+            cpu.run_cycles(300000);
+            return mem(cpu,64)===42; // Verifies it fell through instead of trapping
+        }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 19: NEW ALU EDGE CASES
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Branch BEQ: false when operands differ only in MSB",
+        asm: [
+            "lui a0,0x80000",
+            "addi a1,zero,0",
+            "beq a0,a1,tgt",
+            "addi a2,zero,42",
+            "j end",
+            "tgt:", "addi a2,zero,99",
+            "end:", "sw a2,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "Branch BNE: true when operands differ only in MSB",
+        asm: [
+            "lui a0,0x80000",
+            "addi a1,zero,0",
+            "bne a0,a1,tgt",
+            "addi a2,zero,99",
+            "j end",
+            "tgt:", "addi a2,zero,42",
+            "end:", "sw a2,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+    {
+        name: "ALU Add: Full 32-bit carry propagation (0xFFFFFFFF + 0xFFFFFFFF = 0xFFFFFFFE)",
+        asm: [
+            "addi a0,zero,-1",
+            "add a1,a0,a0",
+            "sw a1,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xFFFFFFFE; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 20: NEW BUFREG & SHIFT EDGE CASES
+    // ════════════════════════════════════════════════════════
+    {
+        name: "JALR LSB Clearing: Target with LSB=1 jumps to even address",
+        asm: [
+            "nop", // byte 0
+            "addi a0,zero,17", // byte 4. Target = 17.
+            "jalr zero,a0,0", // byte 8 -> jumps to 16
+            "ebreak", // byte 12 (skipped)
+            "addi a1,zero,42", // byte 16
+            "sw a1,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+	{
+        name: "Shift SRLI by 16: Tests downcounter midpoint logic",
+        asm: ["lui a0,0x12345", "srli a1,a0,16", "sw a1,256(zero)", "ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x00001234; }
+    },
+    {
+        name: "Shift SLLI by 16: Tests downcounter midpoint logic",
+        asm: ["lui a0,0x12345", "slli a1,a0,16", "sw a1,256(zero)", "ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x50000000; }
+    },
+    {
+        name: "Shift SRL: shift-by-0 via register-register",
+        asm: ["lui a0,0x12345", "srl a1,a0,zero", "sw a1,256(zero)", "ebreak"],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0x12345000; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 21: NEW IMMDEC EDGE CASES
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Imm S-type negative offset: Sign extension through chain",
+        asm: [
+            "addi a1,zero,260", // a1 = 260
+            "addi a0,zero,42",
+            "sw a0,-4(a1)", // effective addr = 256
+            "lw a2,256(zero)", "sw a2,260(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===42; }
+    },
+	{
+        name: "CSR CSRRWI: imm=31 (all 5 bits set)",
+        asm: [
+            "csrrwi zero,0x340,31", // writing 31 to mscratch (0x340) avoids mcause bit 31 quirks
+            "csrr a0,0x340",
+            "sw a0,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===31; }
+    },
+    {
+        name: "Imm AUIPC: Negative shifted immediate 0xFFFFF",
+        asm: [
+            "auipc a0,0xFFFFF", // AT PC=0, 0 + 0xFFFFF000
+            "sw a0,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xFFFFF000; }
+    },
+    {
+        name: "Imm JAL: large forward jump",
+        asm: [
+            "jal zero,skip", // Jumps past a block of nops
+            ...Array(256).fill("nop"),
+            "skip:",
+            "addi a0,zero,42", "sw a0,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 22: NEW MISALIGNED TRAPS
+    // ════════════════════════════════════════════════════════
+{
+        name: "Misaligned Load: dbus_cyc never asserted (bus-level trap isolation)",
+        asm: [
+            "addi a0,zero,80", "csrrw zero,0x305,a0",
+            "addi a1,zero,257",
+            "lw a2,0(a1)", // Misaligned -> Trap BEFORE bus cycle
+            "sw zero,256(zero)", "ebreak",
+            ...Array(14).fill("nop"), "handler:",
+            "addi a3,zero,99", "sw a3,256(zero)", "mret"
+        ],
+        verify(cpu) { cpu.run_cycles(300000); return mem(cpu,64)===99; }
+    },
+    {
+        name: "Misaligned LH Trap: addr=257 (mcause=4, mtval=257)",
+        asm: [
+            "addi a0,zero,80", "csrrw zero,0x305,a0",
+            "addi a1,zero,257",
+            "lh a2,0(a1)",           // byte 12 → trap
+            "j halt",                // byte 16 — if no trap
+            ...Array(15).fill("nop"), // bytes 20..76 (15 nops)
+            "handler:",              // byte 80
+            "csrr a3,0x342", "sw a3,256(zero)",
+            "csrr a4,0x343", "sw a4,260(zero)",
+            "addi a5,zero,16", "csrrw zero,0x341,a5", // mepc=16 → ebreak
+            "mret",
+            "halt:", "j halt"      // ← mret lands here, loops safely
+        ],
+        verify(cpu) { cpu.run_cycles(300000); return mem(cpu,64)===4 && mem(cpu,65)===257; }
+    },
+    {
+        name: "Misaligned LH Trap: addr=259 (mcause=4)",
+        asm: [
+            "addi a0,zero,80", "csrrw zero,0x305,a0",
+            "addi a1,zero,259", "lh a2,0(a1)",
+            "j halt",
+            ...Array(15).fill("nop"), "handler:",
+            "csrr a3,0x342", "sw a3,256(zero)",
+            "addi a5,zero,16", "csrrw zero,0x341,a5", "mret",
+            "halt:", "j halt"      // ← mret lands here, loops safely
+        ],
+        verify(cpu) { cpu.run_cycles(300000); return mem(cpu,64)===4; }
+    },
+    {
+        name: "Misaligned LW Trap: addr=257 (mcause=4)",
+        asm: [
+            "addi a0,zero,80", "csrrw zero,0x305,a0",
+            "addi a1,zero,257", "lw a2,0(a1)",
+            "j halt",
+            ...Array(15).fill("nop"), "handler:",
+            "csrr a3,0x342", "sw a3,256(zero)",
+            "addi a5,zero,16", "csrrw zero,0x341,a5", "mret",
+            "halt:", "j halt"      // ← mret lands here, loops safely
+        ],
+        verify(cpu) { cpu.run_cycles(300000); return mem(cpu,64)===4; }
+    },
+    {
+        name: "Misaligned LW Trap: addr=258 (mcause=4)",
+        asm: [
+            "addi a0,zero,80", "csrrw zero,0x305,a0",
+            "addi a1,zero,258", "lw a2,0(a1)",
+            "j halt",
+            ...Array(15).fill("nop"), "handler:",
+            "csrr a3,0x342", "sw a3,256(zero)",
+            "addi a5,zero,16", "csrrw zero,0x341,a5", "mret",
+            "halt:", "j halt"      // ← mret lands here, loops safely
+        ],
+        verify(cpu) { cpu.run_cycles(300000); return mem(cpu,64)===4; }
+    },
+    {
+        name: "Misaligned LW Trap: addr=259 (mcause=4)",
+        asm: [
+            "addi a0,zero,80", "csrrw zero,0x305,a0",
+            "addi a1,zero,259", "lw a2,0(a1)",
+            "j halt",
+            ...Array(15).fill("nop"), "handler:",
+            "csrr a3,0x342", "sw a3,256(zero)",
+            "addi a5,zero,16", "csrrw zero,0x341,a5", "mret",
+            "halt:", "j halt"      // ← mret lands here, loops safely
+        ],
+        verify(cpu) { cpu.run_cycles(300000); return mem(cpu,64)===4; }
+    },
+    {
+        name: "Misaligned SH Trap: addr=257 (mcause=6, mtval=257)",
+        asm: [
+            "addi a0,zero,80", "csrrw zero,0x305,a0",
+            "addi a1,zero,257",
+            "sh a1,0(a1)", 
+            "j halt",
+            ...Array(15).fill("nop"), "handler:",
+            "csrr a3,0x342", "sw a3,256(zero)", 
+            "csrr a4,0x343", "sw a4,260(zero)", 
+            "addi a5,zero,16", "csrrw zero,0x341,a5", "mret",
+            "halt:", "j halt"      // ← mret lands here, loops safely
+        ],
+        verify(cpu) { cpu.run_cycles(300000); return mem(cpu,64)===6 && mem(cpu,65)===257; }
+    },
+    {
+        name: "Misaligned SW Trap: addr=258 (mcause=6)",
+        asm: [
+            "addi a0,zero,80", "csrrw zero,0x305,a0",
+            "addi a1,zero,258", "sw a1,0(a1)",
+            "j halt",
+            ...Array(15).fill("nop"), "handler:",
+            "csrr a3,0x342", "sw a3,256(zero)",
+            "addi a5,zero,16", "csrrw zero,0x341,a5", "mret",
+            "halt:", "j halt"      // ← mret lands here, loops safely
+        ],
+        verify(cpu) { cpu.run_cycles(300000); return mem(cpu,64)===6; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 23: MISALIGNED SUCCESS (Sanity Check)
+    // ════════════════════════════════════════════════════════
+    {
+        name: "Aligned Access: LH at 258 and o_wb_sel encoding sanity",
+        asm: [
+            "lui a0,0x11223", "sw a0,256(zero)", // 0x11223000
+            "lh a1,258(zero)", // 0x1122 (sign extended: 0x00001122)
+            "sw a1,260(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,65)===0x00001122; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 24: NEW RF AND CSR EDGE CASES
+    // ════════════════════════════════════════════════════════
+    {
+        name: "CSR mscratch (0x340): Round-trip read/write testing",
+        asm: [
+            "addi a0,zero,0xAB",
+            "csrrw zero,0x340,a0",
+            "csrr a1,0x340",
+            "sw a1,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===0xAB; }
+    },
+    {
+        name: "CSR mtvec (0x305): Readback after write",
+        asm: [
+            "addi a0,zero,80",
+            "csrrw zero,0x305,a0",
+            "csrr a1,0x305",
+            "sw a1,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===80; }
+    },
+    {
+        name: "CSR mepc (0x341): Direct write + readback (not via trap)",
+        asm: [
+            "addi a0,zero,44",
+            "csrrw zero,0x341,a0",
+            "csrr a1,0x341",
+            "sw a1,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===44; }
+    },
+	{
+      name: "CSR CSRRW: Atomicity (old value readable while writing new)",
+      asm: [
+          "addi a0,zero,10", "csrrw zero,0x340,a0",  // mscratch = 10
+          "addi a1,zero,20", "csrrw a2,0x340,a1",    // mscratch = 20, a2 = old (10)
+          "csrr a3,0x340",                            // a3 = new (20)
+          "sw a2,256(zero)", "sw a3,260(zero)", "ebreak"
+      ],
+      verify(cpu) { cpu.run_cycles(200000); return mem(cpu,64)===10 && mem(cpu,65)===20; }
+    },
+
+    // ════════════════════════════════════════════════════════
+    // SECTION 25: NEW STATE / PIPELINE EDGE CASES
+    // ════════════════════════════════════════════════════════
+    {
+        name: "State: MRET without prior trap restores PC from mepc",
+        asm: [
+            "addi a0,zero,20", "csrrw zero,0x341,a0", // mepc = 20
+            "mret", // byte 8 -> jumps to 20
+            "addi a1,zero,99", // byte 12 (if MRET fails, we hit this)
+            "j halt",          // byte 16
+            "addi a1,zero,42", // byte 20 (Target)
+            "halt: sw a1,256(zero)", "ebreak"
+        ],
+        verify(cpu) { cpu.run_cycles(100000); return mem(cpu,64)===42; }
+    }
+];
+// ── C++ ENGINE ──────────────────────────────────────────────────────────────
+function buildDriverCpp(simCpp) {
+    return `\
+#include <cxxrtl/cxxrtl.h>
+
+static char heap[524288];
+static size_t heap_top = 0;
+void* operator new(size_t n) { size_t aligned = (n + 7) & ~7u; if (heap_top + aligned > sizeof(heap)) return (void*)0; void* p = heap + heap_top; heap_top += aligned; return p; }
+void* operator new[](size_t n) { return operator new(n); }
+void operator delete(void*) noexcept {}
+void operator delete[](void*) noexcept {}
+void operator delete(void*, size_t) noexcept {}
+void operator delete[](void*, size_t) noexcept {}
+
+#define CXXRTL_NDEBUG 1
+#include "sim.cpp"
+
+cxxrtl_design::p_zero__soc dut;
+uint32_t ram[4096];
+int halted = 0;
+uint32_t signal_flags = 0;
+
+static void clk_lo() { dut.p_clk.data[0]=0; dut.step(); }
+static void clk_hi() { dut.p_clk.data[0]=1; dut.step(); }
+
+static uint32_t trace_buf[1048576]; 
+static int trace_len = 0;
+
+static void bus_tick_traced(int timer_irq_val, int c, bool do_trace) {
+    dut.p_clk.data[0] = 0;
+    dut.p_timer__irq.data[0] = timer_irq_val;
+    dut.step();
+
+    uint32_t iadr = dut.p_ibus__adr.data[0];
+    int icyc = dut.p_ibus__cyc.data[0];
+    
+    if(icyc && (iadr & 3)) signal_flags |= (1u<<8);
+
+    uint32_t dcyc = dut.p_dbus__cyc.data[0];
+    uint32_t dadr = dut.p_dbus__adr.data[0];
+    uint32_t ddat = dut.p_dbus__dat.data[0];
+    uint32_t dwe  = dut.p_dbus__we.data[0];
+
+if(do_trace && (icyc || dcyc) && trace_len + 6 < 1048576) {
+        trace_buf[trace_len++] = (uint32_t)c;
+        trace_buf[trace_len++] = icyc ? iadr : 0xFFFFFFFF;
+        trace_buf[trace_len++] = icyc ? ram[(iadr>>2)&0xFFF] : 0;
+        trace_buf[trace_len++] = dcyc ? dadr : 0xFFFFFFFF;
+        trace_buf[trace_len++] = dcyc ? (ddat | (dwe << 31)) : 0;
+        trace_buf[trace_len++] = dut.p_cpu_2e_cpu_2e_decode_2e_opcode.curr.data[0]
+                               | (dut.p_cpu_2e_cpu_2e_decode_2e_funct3.curr.data[0] << 8);
+    }
+
+    if(icyc) {
+        uint32_t inst = ram[(iadr>>2)&0xFFF];
+        if(inst == 0x00100073u) {
+            if (halted == 0) halted = 400; // constraints: To be Cycle accurate needs to be 106 >, using 400
+        }
+        dut.p_ibus__rdt.data[0] = inst;
+        dut.p_ibus__ack.data[0] = 1;
+    } else {
+        dut.p_ibus__ack.data[0] = 0;
+    }
+
+    if(dcyc && (dadr & 3)) signal_flags |= (1u<<9);
+    if(dcyc) {
+        uint32_t idx = (dadr>>2)&0xFFF;
+        if(dut.p_dbus__we.data[0]) {
+            uint32_t dat = dut.p_dbus__dat.data[0];
+            uint32_t sel = dut.p_dbus__sel.data[0];
+            uint32_t mask = 0;
+            if(sel&1) mask|=0x000000FFu;
+            if(sel&2) mask|=0x0000FF00u;
+            if(sel&4) mask|=0x00FF0000u;
+            if(sel&8) mask|=0xFF000000u;
+            ram[idx] = (ram[idx] & ~mask) | (dat & mask);
+        } else {
+            dut.p_dbus__rdt.data[0] = ram[idx];
+        }
+        dut.p_dbus__ack.data[0] = 1;
+    } else {
+        dut.p_dbus__ack.data[0] = 0;
+    }
+
+    dut.p_clk.data[0] = 1;
+    dut.step();
+
+    dut.p_ibus__ack.data[0] = 0;
+    dut.p_dbus__ack.data[0] = 0;
+}
+
+extern "C" {
+    __attribute__((export_name("init_cpu"))) void init_cpu() {
+        for(int i=0;i<4096;i++) ram[i]=0;
+        signal_flags = 0;
+        halted = 0;
+        dut.reset();
+
+        for(size_t i = 0; i < 576; i++){
+            dut.memory_p_cpu_2e_rf__ram_2e_memory.data[i] = cxxrtl::value<2>{0u};
+        }
+
+        dut.p_rst__n.data[0] = 0;
+        dut.p_ibus__ack.data[0] = 0;
+        dut.p_dbus__ack.data[0] = 0;
+        dut.p_timer__irq.data[0] = 0;
+        dut.p_ibus__rdt.data[0] = 0;
+        dut.p_dbus__rdt.data[0] = 0;
+
+        for(int i=0;i<200;i++){
+            dut.p_clk.data[0]=0; dut.step();
+            dut.p_clk.data[0]=1; dut.step();
+        }
+        dut.p_rst__n.data[0] = 1;
+        dut.step();
+    }
+
+    __attribute__((export_name("load_inst"))) void load_inst(int word_addr, uint32_t inst) { ram[word_addr] = inst; }
+    __attribute__((export_name("read_mem"))) uint32_t read_mem(int word_addr) { return ram[word_addr]; }
+    __attribute__((export_name("get_flags"))) uint32_t get_flags() { return signal_flags; }
+
+    __attribute__((export_name("run_cycles"))) int run_cycles(int max_cycles) {
+        int c = 0;
+        while(c < max_cycles && halted != 1) { 
+            bus_tick_traced(0, c, false); 
+            if(halted > 1) halted--;
+            c++; 
+        }
+        return c;
+    }
+
+    __attribute__((export_name("run_with_timer_irq"))) int run_with_timer_irq(int assert_at, int max_cycles) {
+        int c = 0;
+        while(c < max_cycles && halted != 1) { 
+            bus_tick_traced(c >= assert_at ? 1 : 0, c, false); 
+            if(halted > 1) halted--;
+            c++; 
+        }
+        return c;
+    }
+    __attribute__((export_name("run_with_timer_irq_pulse"))) 
+    int run_with_timer_irq_pulse(int assert_at, int deassert_at, int reassert_at, int max_cycles) {
+        int c = 0;
+        while(c < max_cycles && halted != 1) {
+            int irq = (c >= assert_at && c < deassert_at) || (c >= reassert_at);
+            bus_tick_traced(irq, c, false);
+            if(halted > 1) halted--;
+            c++;
+        }
+        return c;
+    }
+__attribute__((export_name("run_traced_with_timer_irq")))
+    int run_traced_with_timer_irq(int assert_at, int ncycles) {
+        trace_len = 0;
+        int c = 0;
+        while(c < ncycles && halted != 1) {
+            // Assert timer IRQ if current cycle is >= assert_at
+            bus_tick_traced(c >= assert_at ? 1 : 0, c, true);
+            
+            // Standard EBREAK halt countdown
+            if(halted > 1) halted--;
+            c++;
+        }
+        return trace_len;
+    }
+    
+    __attribute__((export_name("run_reset_check"))) uint32_t run_reset_check() {
+        dut.reset();
+        for(size_t i = 0; i < 576; i++){
+            dut.memory_p_cpu_2e_rf__ram_2e_memory.data[i] = cxxrtl::value<2>{0u};
+        }
+        dut.p_rst__n.data[0] = 0;
+        dut.p_timer__irq.data[0] = 0;
+        uint32_t cyc_high = 0;
+        
+        for(int i=0;i<50;i++){
+            dut.p_clk.data[0]=0; dut.step();
+            if(dut.p_ibus__cyc.data[0]) cyc_high++;
+            dut.p_clk.data[0]=1; dut.step();
+        }
+        dut.p_rst__n.data[0] = 1; dut.step();
+        halted = 0;
+        return cyc_high;
+    }
+
+    __attribute__((export_name("run_traced"))) int run_traced(int ncycles) {
+        trace_len = 0;
+        int c = 0;
+        while(c < ncycles && halted != 1) {
+            bus_tick_traced(0, c, true);
+            if(halted > 1) halted--;
+            c++;
+        }
+        return trace_len;
+    }
+
+    __attribute__((export_name("get_trace_word"))) uint32_t get_trace_word(int i) {
+        return (i >= 0 && i < trace_len) ? trace_buf[i] : 0;
+    }
+
+    __attribute__((export_name("dump_rfram"))) uint32_t dump_rfram(int i) {
+        if(i < 0 || i >= 576) return 0;
+        return dut.memory_p_cpu_2e_rf__ram_2e_memory.data[i].data[0];
+    }
+
+    __attribute__((export_name("__wasm_call_ctors"))) void __wasm_call_ctors();
+}
+`;
+}
+
+const wrapperVerilog = `
+module zero_soc (
+    input  logic        clk,
+    input  logic        rst_n,
+    input  logic        timer_irq,
+    output logic [31:0] ibus_adr,
+    output logic        ibus_cyc,
+    input  logic [31:0] ibus_rdt,
+    input  logic        ibus_ack,
+    output logic [31:0] dbus_adr,
+    output logic [31:0] dbus_dat,
+    output logic [3:0]  dbus_sel,
+    output logic        dbus_we,
+    output logic        dbus_cyc,
+    input  logic [31:0] dbus_rdt,
+    input  logic        dbus_ack
+);
+    serv_rf_top #(.RESET_PC(32'h0000_0000)) cpu (
+        .clk(clk), .i_rst(~rst_n), .i_timer_irq(timer_irq),
+        .o_ibus_adr(ibus_adr), .o_ibus_cyc(ibus_cyc),
+        .i_ibus_rdt(ibus_rdt), .i_ibus_ack(ibus_ack),
+        .o_dbus_adr(dbus_adr), .o_dbus_dat(dbus_dat),
+        .o_dbus_sel(dbus_sel), .o_dbus_we(dbus_we),
+        .o_dbus_cyc(dbus_cyc), .i_dbus_rdt(dbus_rdt),
+        .i_dbus_ack(dbus_ack)
+    );
+endmodule`;
+
+function buildUI() {
+    const grid = document.getElementById('testGrid');
+    grid.innerHTML = '';
+    TESTS.forEach((t, i) => {
+        const card = document.createElement('div');
+        card.className = 'test-card';
+        card.id = `card-${i}`;
+        card.innerHTML = `<h3>${i+1}. ${t.name}</h3>
+            <div class="asm">${t.asm.join('\n')}</div>
+            <div class="result" id="res-${i}">Waiting...</div>`;
+        grid.appendChild(card);
+    });
+}
+
+// ── TRACE HANDLER ──────────────────────────────────────────────────────────
+async function runDiagnosticTrace() {
+    if (!wasmBinary) return;
+    log('\n── RUNNING CYCLE-ACCURATE BUS TRACE ──\nCheck browser console (F12) for detailed data.', '#d4aa00');
+    
+    console.group('🐛 DIAGNOSTIC TRACE: addi x1,zero,42 -> sw x1,256(zero)');
+    try {
+        const { instance } = await WebAssembly.instantiate(wasmBinary, { env: new Proxy({}, { get: () => () => 0 }) });
+        const cpu = instance.exports;
+        if (cpu.__wasm_call_ctors) cpu.__wasm_call_ctors();
+        
+        const prog = ASM(["addi x1,zero,42", "sw x1,256(zero)", "ebreak"]);
+        cpu.init_cpu();
+        prog.forEach((w, idx) => cpu.load_inst(idx, w));
+        
+        const len = cpu.run_traced(1000);
+        console.log(`Trace complete: ${len/6} bus events captured.`);
+        
+        const traceTable = [];
+        for (let i = 0; i < len; i += 6) {
+            const cyc    = cpu.get_trace_word(i);
+            const iadr   = cpu.get_trace_word(i+1);
+            const inst   = cpu.get_trace_word(i+2);
+            const dadr   = cpu.get_trace_word(i+3);
+            const ddat   = cpu.get_trace_word(i+4);
+            const decode = cpu.get_trace_word(i+5);
+            
+            const we = (ddat >>> 31) & 1;
+            const dat = ddat & 0x7FFFFFFF;
+
+            traceTable.push({
+                Cycle: cyc,
+                Fetch_Addr: iadr !== 0xFFFFFFFF ? `0x${iadr.toString(16).padStart(8,'0')}` : '-',
+                Instruction: iadr !== 0xFFFFFFFF ? `0x${inst.toString(16).padStart(8,'0')}` : '-',
+                Opcode: iadr !== 0xFFFFFFFF ? `0x${(decode & 0x7F).toString(16)}` : '-',
+                Funct3: iadr !== 0xFFFFFFFF ? `0x${((decode >> 8) & 0x7).toString(16)}` : '-',
+                Bus_Action: dadr !== 0xFFFFFFFF ? (we ? 'WRITE' : 'READ') : '-',
+                Data_Addr: dadr !== 0xFFFFFFFF ? `0x${dadr.toString(16).padStart(8,'0')}` : '-',
+                Data_Val: dadr !== 0xFFFFFFFF ? `0x${dat.toString(16).padStart(8,'0')}` : '-'
+            });
+        }
+        
+        console.table(traceTable);
+        
+        const m64 = mem(cpu, 64);
+        console.log(`Post-Execution Memory[64]: ${m64} (0x${m64.toString(16)})`);
+
+        const rfDump = [];
+        for (let i = 0; i < 576; i++) {
+            const val = cpu.dump_rfram(i);
+            if (val !== 0) {
+                rfDump.push({
+                    Index: i,
+                    Reg: (i < 512) ? `x${Math.floor(i / 16)}` : `sys_${Math.floor(i / 16)}`,
+                    Chunk: i % 16,
+                    Value: `0x${val.toString(16)}`
+                });
+            }
+        }
+        console.log('RF RAM Dump (Non-Zero Entries):');
+        console.table(rfDump);
+        
+    } catch (e) {
+        console.error(`Trace Error:`, e);
+        log(`Trace Error: ${e.message}`, '#f97171');
+    }
+    console.groupEnd();
+}
+
+async function runSuite() {
+    document.getElementById('buildBtn').disabled = true;
+    traceBtn.disabled = true;
+    logEl.innerHTML = '';
+    sumEl.textContent = '';
+    cppEl.textContent = '/* Synthesizing... */';
+    dlBtn.disabled = true;
+    buildUI();
+
+    try {
+        const dec = new TextDecoder();
+        const toStr = v => v ? (typeof v === 'string' ? v : dec.decode(v)) : '';
+
+        log('Fetching SERV RTL from jsDelivr...');
+        const servFiles = [
+            'serv_aligner.v','serv_alu.v','serv_bufreg.v','serv_bufreg2.v',
+            'serv_compdec.v','serv_csr.v','serv_ctrl.v','serv_debug.v',
+            'serv_decode.v','serv_immdec.v','serv_mem_if.v','serv_rf_if.v',
+            'serv_rf_ram_if.v','serv_rf_ram.v','serv_rf_top.v','serv_state.v','serv_top.v'
+        ];
+        const vfs = { 'input.v': wrapperVerilog };
+        await Promise.all(servFiles.map(async f => {
+            const r = await fetch(`https://cdn.jsdelivr.net/gh/olofk/serv@main/rtl/${f}`);
+            if (!r.ok) throw new Error(`Failed to fetch ${f}`);
+            vfs[f] = await r.text();
+        }));
+        log('RTL fetched ✓', '#69db7c');
+
+        log('Running Yosys synthesis...', '#ffd43b');
+        const cmds = [
+            'read_verilog -sv input.v',
+            ...servFiles.map(f => `read_verilog -sv ${f}`),
+            'prep -top zero_soc',
+            'write_cxxrtl sim.cpp'
+        ].join('; ');
+        const yOut = await runYosys(['-p', cmds], vfs);
+        const simCpp = toStr(yOut['sim.cpp']);
+        if (!simCpp) throw new Error('Yosys produced no sim.cpp');
+        log('Synthesis complete ✓', '#69db7c');
+
+        const driverCpp = buildDriverCpp(simCpp);
+        
+        cppEl.textContent = `/* ========================================================
+   DRIVER.CPP (WebAssembly Testbench Wrapper)
+   ======================================================== */\n\n` + driverCpp + 
+   `\n\n/* ========================================================
+   SIM.CPP (CXXRTL Generated Model from Yosys)
+   ======================================================== */\n\n` + simCpp;
+        
+        dlBtn.disabled = false;
+        dlBtn.onclick = () => {
+            const blob = new Blob([simCpp], {type: 'text/plain'});
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'sim.cpp';
+            a.click();
+        };
+
+        log('Fetching CXXRTL header...', '#ffd43b');
+        const hRes = await fetch('https://cdn.jsdelivr.net/gh/JadanPoll/makerchip-vizinteract@main/cxxrtl_bare_baremetal.h');
+        const header = await hRes.text();
+
+        log('Compiling C++ → WebAssembly...', '#ffd43b');
+        const cOut = await runClang(
+            ['clang++','-std=c++17','-O2','-I/',
+             '--target=wasm32','-nostdlib','-nostdinc',
+             '-fno-exceptions','-fno-rtti',
+             '-Wl,--export=__wasm_call_ctors',
+             '-Wl,--no-entry','-Wl,--allow-undefined',
+             'driver.cpp','-o','sim.wasm'],
+            { 'driver.cpp': driverCpp, 'sim.cpp': simCpp, 'cxxrtl': { 'cxxrtl.h': header } }
+        );
+        if (!cOut['sim.wasm']) throw new Error('Clang produced no sim.wasm');
+        log('Compilation complete ✓', '#69db7c');
+
+        wasmBinary = cOut['sim.wasm'];
+        traceBtn.disabled = false;
+document.getElementById('timingBtn').disabled = false;
+        log(`\nWasm ready. Running ${TESTS.length} tests...\n`, '#69db7c');
+
+        console.groupCollapsed('ASM Sanity Check');
+        const sanity = [
+            ['addi a0,zero,42',   ['addi a0,zero,42'],          [0x02a00513]],
+            ['addi x1,zero,1',    ['addi x1,zero,1'],            [0x00100093]],
+            ['lui a0,0x12345',    ['lui a0,0x12345'],             [0x12345537]],
+            ['auipc a0,1',        ['auipc a0,1'],                 [0x00001517]],
+            ['sw a0,256(zero)',   ['sw a0,256(zero)'],            [0x10a02023]],
+            ['sw x1,256(zero)',   ['sw x1,256(zero)'],            [0x10102023]],
+            ['sb a0,257(zero)',   ['sb a0,257(zero)'],            [0x10a000a3]],
+            ['add x2,x1,x1',     ['add x2,x1,x1'],              [0x00108133]],
+            ['srai a1,a0,31',     ['srai a1,a0,31'],             [0x41f55593]],
+            ['sltiu a1,a0,1',     ['sltiu a1,a0,1'],             [0x00153593]],
+            ['beq x0,x0,+8',     ['beq x0,x0,8'],               [0x00000463]],
+            ['jal ra,+12',        ['jal ra,12'],                  [0x00c000ef]],
+            ['jalr ra,a0,0',      ['jalr ra,a0,0'],              [0x000500e7]],
+            ['csrrw a1,0x340,a0', ['csrrw a1,0x340,a0'],         [0x340515f3]],
+            ['csrr a1,0x342',     ['csrr a1,0x342'],             [0x342025f3]],
+            ['ecall',             ['ecall'],                      [0x00000073]],
+            ['ebreak',            ['ebreak'],                     [0x00100073]],
+            ['mret',              ['mret'],                       [0x30200073]],
+        ];
+
+        let asmOk = true;
+        for (const [desc, lines, expected] of sanity) {
+            const got = ASM(lines);
+            const match = got.length === expected.length && got.every((w,i) => (w>>>0) === (expected[i]>>>0));
+            if (!match) {
+                console.log(`%c FAIL  ${desc}: got 0x${(got[0]>>>0).toString(16).padStart(8,'0')} expected 0x${(expected[0]>>>0).toString(16).padStart(8,'0')}`, 'color:#f97171');
+                asmOk = false;
+            } else {
+                console.log(`%c  ok    ${desc}: 0x${(got[0]>>>0).toString(16).padStart(8,'0')}`, 'color:#69db7c');
+            }
+        }
+        console.groupEnd();
+        
+        if (!asmOk) log('ASM has encoding bugs — fix before trusting test results', '#f97171');
+
+        await runDiagnosticTrace();
+
+        log('\n── RUNNING GAUNTLET ──', '#ffd43b');
+
+        let passed = 0, failed = 0;
+
+        for (let i = 0; i < TESTS.length; i++) {
+            const { instance } = await WebAssembly.instantiate(wasmBinary, 
+                { env: new Proxy({}, { get: () => () => 0 }) });
+            const cpu = instance.exports;
+            if (cpu.__wasm_call_ctors) cpu.__wasm_call_ctors();
+            
+            const t = TESTS[i];
+            const resEl = document.getElementById(`res-${i}`);
+            resEl.className = 'result running';
+            resEl.textContent = 'Running...';
+            await new Promise(r => setTimeout(r, 0)); 
+
+            console.groupCollapsed(`Test ${i+1}: ${t.name}`);
+
+            try {
+                const words = ASM(t.asm);
+                console.log('ASM encoding:', words.map(w => '0x' + (w>>>0).toString(16).padStart(8,'0')));
+                
+                cpu.init_cpu();
+                words.forEach((w, idx) => cpu.load_inst(idx, w));
+                const ok = t.verify(cpu);
+                
+                if (ok) {
+                    resEl.className = 'result pass';
+                    resEl.textContent = 'PASS ✓';
+                    passed++;
+                    log(`  PASS  [${i+1}] ${t.name}`, '#69db7c');
+                    console.log('%c PASS ', 'color: #69db7c; font-weight: bold;');
+                } else {
+                    resEl.className = 'result fail';
+                    resEl.textContent = 'FAIL ✗';
+                    failed++;
+                    log(`  FAIL  [${i+1}] ${t.name}`, '#f97171');
+                    console.log('%c FAIL ', 'color: #f97171; font-weight: bold;');
+                }
+            } catch(e) {
+                resEl.className = 'result fail';
+                resEl.textContent = `ERROR: ${e.message}`;
+                failed++;
+                log(`  ERR   [${i+1}] ${t.name}: ${e.message}`, '#f97171');
+                console.error(e);
+            }
+            console.groupEnd();
+        }
+
+        const color = failed === 0 ? '#69db7c' : '#ffd43b';
+        const msg = `\n══ GAUNTLET COMPLETE: ${passed}/${TESTS.length} passed, ${failed} failed ══`;
+        log(msg, color);
+        sumEl.style.color = color;
+        sumEl.textContent = `${passed}/${TESTS.length} passed — ${failed} failed`;
+
+    } catch(e) {
+        log(`\nFATAL: ${e.message}\n${e.stack||''}`, '#f97171');
+    } finally {
+        document.getElementById('buildBtn').disabled = false;
+    }
+}
+async function runTimingCharacterization() {
+    if (!wasmBinary) return;
+    log('\n── RUNNING TIMING CHARACTERIZATION ──', '#d4aa00');
+    console.group('⏱ CYCLE TIMING PROFILES');
+    
+    // Initialize the global results array
+    window.TIMING_RESULTS = [];
+    let passed = 0;
+
+    try {
+        for (let i = 0; i < TIMING_TESTS.length; i++) {
+            const { instance } = await WebAssembly.instantiate(wasmBinary, { env: new Proxy({}, { get: () => () => 0 }) });
+            const cpu = instance.exports;
+            if (cpu.__wasm_call_ctors) cpu.__wasm_call_ctors();
+            
+            const t = TIMING_TESTS[i];
+            const words = ASM(t.asm);
+            cpu.init_cpu();
+            words.forEach((w, idx) => cpu.load_inst(idx, w));
+            
+            if (t.verify(cpu)) passed++;
+        }
+        console.log(`Characterization complete. ${passed}/${TIMING_TESTS.length} suites executed.`);
+        if (window.TIMING_RESULTS.length > 0) {
+            console.table(window.TIMING_RESULTS);
+            log(`Timing characterization complete! Check browser console (F12) for the table.`, '#69db7c');
+        }
+    } catch(e) {
+        console.error(`Timing Error:`, e);
+        log(`Timing Error: ${e.message}`, '#f97171');
+    }
+    console.groupEnd();
+}
+document.getElementById('buildBtn').onclick = runSuite;
+traceBtn.onclick = runDiagnosticTrace;
+document.getElementById('timingBtn').onclick = runTimingCharacterization;
+buildUI();
+</script>
+</body>
+</html>

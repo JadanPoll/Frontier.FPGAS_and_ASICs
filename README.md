@@ -1,74 +1,54 @@
 # Frontier.FPGAs_and_ASICs
 
-An engineering laboratory for FPGAs and ASICs, from digital architecture and RTL through EDA internals, physical design, silicon configuration or fabrication, and hardware validation.
+A cumulative FPGA and ASIC engineering laboratory. Own the whole stack: digital architecture, RTL, simulation, EDA internals, physical implementation, timing and power, bitstream or fabrication, and silicon characterization. Each device, tool, design and failure should contribute transferable engineering knowledge.
 
-Owning only one layer is insufficient: architecture informs implementation, the synthesis and physical design tools determine the realized circuit, and physical measurements and failures feed back into both design and tooling. The objective is to accumulate transferable engineering capability across these layers and across vendors, architectures, boards, and fabrication processes.
+## Navigate
 
-## Explore
-
-| Area | Contents |
+| Area | Start here |
 | --- | --- |
-| [Devices](Devices/) | Chip architecture, resources, clock topology, physical behavior and interactive explorers |
-| [EDA](EDA/) | Tool operation and internals: Vivado, Vitis and nextpnr |
-| [Research](Research/) | Bitstream reverse engineering, browser-native compilation, experimental build history and tool failures |
-| [Browser-native FPGA IDE](FINAL/index.html) | ZeroLabs web IDE |
-| [FPGA compilation runtime](PRODUCTION_GRADE/) | Synthesis, placement and routing, bitstream assembly, programming, device data and demonstrations |
-| [Frontier toolchain](frontier/) | Pinned source builds, packaging, experimental orchestration and evidence ledger |
-| [Design corpus](PRODUCTION_GRADE/DEFAULTS/) / [advanced designs](PRODUCTION_GRADE/TESTS/) | Primitive demonstrations, SERV RISC-V, HDMI, UART, DSP, FIFO and other RTL |
-| [Golden reference artifacts](gold/) | Vivado-generated comparison evidence, including the HDMI serializer |
-| [Verification](tests/) / [CI](.github/workflows/) | Browser and headless P&R, RTL integration, bitstream and system-behavior checks |
+| [Devices](Devices/) | [XC7S50 architecture](Devices/FPGA.AMD.Spartan7.XC7S50/Architecture.md) · [7-series logic](Devices/FPGA.AMD.Series7/Logic.md) · [memory and DSP](Devices/FPGA.AMD.Series7/Memory_and_DSP.md) · [clocking and I/O](Devices/FPGA.AMD.Series7/Clocking_and_IO.md) · [configuration](Devices/FPGA.AMD.Series7/Configuration.md) |
+| [Engineering](Engineering/) | [CDC](Engineering/Timing.CDC.md) · [STA](Engineering/Timing.STA.md) · [placement and routing](Engineering/PhysicalDesign.Placement_and_Routing.md) · [power](Engineering/Power.Dynamic_and_Clock_Gating.md) · interface explorers |
+| [EDA](EDA/) | [Vivado synthesis](EDA/Vivado.Synthesis.md) · [XDC](EDA/Vivado.XDC.md) · [Tcl](EDA/Vivado.Tcl.md) · [Vitis](EDA/Vitis.XSCT_XSDB.md) · [nextpnr internals](EDA/nextpnr.Xilinx_Internals.md) · [Makerchip VizJS](EDA/Makerchip.VizJS.md) · [TLV/M5](EDA/Makerchip.TLV_M5.md) |
+| [Designs](Designs/) | [SERV processor](Designs/Processor.SERV/) · [display/HDMI](Designs/Graphics.Display/) · [FPGA examples](PRODUCTION_GRADE/DEFAULTS/) · [advanced examples](PRODUCTION_GRADE/TESTS/) |
+| [Tools](Tools/) | [VizInteract](Tools/Makerchip.VizInteract/) · [Yosys CXXRTL browser simulation](Tools/Yosys.CXXRTL/) |
+| [Research](Research/) | [browser build findings](Research/EDA.Browser_Build_Findings.md) · [IDE findings](Research/EDA.Browser_IDE_Findings.md) · [research hypotheses](Research/EDA.Browser_Toolchain.md) · [bitstream fuzzing](Research/Bitstream.ZeroLabs_Fuzzer.md) · [DSP48E1 failure](Research/Bitstream.DSP48E1_Property_Coercion.md) |
+| Implementations and evidence | [ZeroLabs IDE](FINAL/index.html) · [FPGA runtime](PRODUCTION_GRADE/) · [Frontier toolchain](frontier/) · [golden artifacts](gold/) · [tests](tests/) · [CI](.github/workflows/) |
 
-## Devices and physical architecture
-
-### FPGA · AMD/Xilinx Spartan-7 · XC7S50
-
-- [Architecture and resources](Devices/FPGA.AMD.Spartan7.XC7S50/Architecture.md)
-- [Clock distribution topology](Devices/FPGA.AMD.Spartan7.XC7S50/Clock_Topology.txt)
-- Interactive TL-Verilog explorers: [Clock tree](Devices/FPGA.AMD.Spartan7.XC7S50/Explorer.Clock.tlv), [LUT6 and CARRY4](Devices/FPGA.AMD.Spartan7.XC7S50/Explorer.LUT6_CARRY4.tlv), [metastability and CDC](Devices/FPGA.AMD.Spartan7.XC7S50/Explorer.Metastability_CDC.tlv), [SRL and FDRE](Devices/FPGA.AMD.Spartan7.XC7S50/Explorer.SRL_FDRE.tlv). The [earlier clock explorer](Devices/FPGA.AMD.Spartan7.XC7S50/Explorer.Clock.Earlier.tlv) is retained rather than assumed redundant.
-- The current pinned compilation target is XC7S50CSGA324-1; Urbana-specific XDC, BLE and programming files reside in the runtime and example directories.
-
-## EDA and physical design
-
-| Tool or subject | References |
-| --- | --- |
-| Vivado | [Synthesis and primitives](EDA/Vivado.Synthesis_and_Primitives.md) · [Tcl reference](EDA/Vivado.Tcl.md) · [command tree](EDA/Vivado.Tcl.tree.txt) |
-| Vitis / XSCT / XSDB | [Command reference](EDA/Vitis.XSCT_XSDB.md) · [command tree](EDA/Vitis.XSCT_XSDB.tree.txt) |
-| nextpnr | [Xilinx architecture backend internals](EDA/nextpnr.Xilinx_Internals.md) |
-| Browser EDA | [Architecture and research](Research/EDA.Browser_Toolchain.md) · [build history](Research/EDA.Browser_Build_History.md) · [WASM build recipe](Research/EDA.Browser_WASM_Build_Recipe.md) |
-| Reverse engineering | [ZeroLabs fuzzing suite](Research/Bitstream.ZeroLabs_Fuzzer.md) · [DSP48E1 property coercion investigation](Research/Bitstream.DSP48E1_Property_Coercion.md) |
-
-Historical notes and reference documents are preserved as research material, not assertions that every claim has been independently verified. For reproducible builds and current investigation status prefer the pinned [source lock](frontier/source-lock.json), [build script](frontier/build-from-source.sh), and [evidence ledger](frontier/knowledge.json).
-
-## Engineering across layers
+## Engineering stack
 
 | Layer | FPGA | ASIC |
 | --- | --- | --- |
-| Architecture and design | RTL, reusable IP, configurable primitives | RTL, microarchitecture, IP and macros |
-| Functional verification | Simulation, formal, assertions, testbenches | Same, plus implementation equivalence and design-for-test as appropriate |
-| Synthesis | LUT/FF/DSP/BRAM mapping | Standard-cell and macro mapping |
-| Physical design | Packing, placement, routing, clock resources | Floorplanning, power distribution, placement, clock tree synthesis, routing |
-| Physical verification | Static timing, design rule checks, device constraints | Timing, extraction, DRC/LVS and signoff |
-| Realization | Bitstream generation and device programming | GDSII/OASIS, tapeout, fabrication and packaging |
-| Characterization | On-board measurement, readback, hardware debug | Silicon bring-up, measurement, yield and failure analysis |
+| Architecture / RTL | Reusable logic, configurable primitives | Standard-cell and macro-based design |
+| Functional verification | Simulation, formal and hardware tests | Simulation, formal, equivalence, DFT |
+| Synthesis | LUT/FF/BRAM/DSP mapping | Technology and macro mapping |
+| Physical design | Packing, placement, routing, clock resources | Floorplan, power grid, placement, CTS, routing |
+| Physical verification | Timing, design rules, constraints | Timing, extraction, DRC/LVS, signoff |
+| Realization | Bitstream and programming | GDSII/OASIS, tapeout, fabrication |
+| Characterization | Board measurements, readback, debug | Bring-up, measurement, yield and failure analysis |
 
-The ASIC column describes intended future scope, not implemented support. New targets should reuse representative designs and compare actual functionality, timing, area/resource use, power where measurable, and tool limitations under recorded constraints.
+ASIC is intended future scope, not an implemented flow. Use common representative designs (e.g. SERV) to compare realizations under recorded constraints. New devices contribute knowledge without duplicating invariant mechanisms.
 
-## Organization conventions
+## Organize by what determines the truth
 
-- Use shallow directories for distinct responsibilities; use dot-separated names for meaningful lexical families, not another directory level by default.
-- `Devices/FPGA.<vendor>.<family>.<device>/` holds device-specific material. Add family-wide references as `Devices/FPGA.<vendor>.<family>.*` when needed; do not duplicate shared facts for every part.
-- Distinguish board/package/speed-grade constraints from silicon architecture. Add board material with `Board.<vendor>.<board>` names and ASIC process material with `PDK.<foundry>.<process>` names when actual content exists.
-- `EDA/<tool>.<subject>.md` is for tool-specific references; `Research/<domain>.<subject>.md` is for questions, experiments, outcomes and implementation investigations. Keep a single canonical source, with links rather than copied content.
-- Shared RTL belongs with designs, and target-specific constraints, adapters and measured outcomes belong beside the implementation that uses them. Introduce a top-level `Designs/` directory when portable source is actually extracted from the existing runtime corpus.
-- No empty future-device folders or placeholder taxonomies. Grow structure in response to real material.
-- Existing executable paths (`FINAL/`, `PRODUCTION_GRADE/`, `frontier/`, `gold/`, `tests/`) are retained for compatibility with builds, browser asset URLs, pinned historical dependencies and CI. Treat them as functional project boundaries rather than as documentation categories. Change them only with their consumers and reproducibility checks.
+- `Devices/FPGA.<vendor>.<family>.<device>/` for physical parts and family folders for shared primitives; package, speed grade and board details are separate. Add `PDK.<foundry>.<process>/` when actual ASIC process material exists.
+- `Engineering/<domain>.<mechanism>.md` for general engineering, with explicitly scoped vendor examples.
+- `EDA/<tool>.<subject>.md` for tool semantics and internals; `Tools/<tool>.<project>/` for runnable tooling.
+- `Designs/<domain>.<design>/` for RTL, simulation, software and physical realizations of a design.
+- `Research/<domain>.<investigation>.md` for observations, mechanisms, hypotheses, evidence and discriminating tests.
+- Use dot syntax for meaningful lexical families and shallow folders; don't create empty taxonomies. Prefer concise operational references, tables and actual code over transcripts. Preserve valuable deep source indexes and empirical gotchas. Use one canonical location and links rather than copies of prose. Superseded material remains in pinned history.
+- Existing `FINAL/`, `PRODUCTION_GRADE/`, `frontier/`, `gold/`, `tests/` retain executable paths for compatibility. The imported Makerchip repository remains a legacy distribution endpoint until CDN and external consumers are migrated.
 
 ## Reproduce and investigate
 
-See [source lock](frontier/source-lock.json), [build from source](frontier/build-from-source.sh), [system behavior audit](tests/system_behavior_audit.md) and [verification workflows](.github/workflows/).
+[Source lock](frontier/source-lock.json) · [Linux build script](frontier/build-from-source.sh) · [evidence ledger](frontier/knowledge.json) · [system behavior audit](tests/system_behavior_audit.md)
 
 ```sh
 python frontier/investigate.py
 ```
 
-The investigation interface reports evidence, unresolved questions and the next consequential experiment. Preserve that continuity as additional FPGA and ASIC flows enter the repository.
+Historical documents are research notes, not automatically verified facts. Check device manuals, actual source revision, and representative tests. A successful synthesis or simulation is not evidence of physical implementation correctness.
+
+## Provenance
+
+- [Pre-factorization FPGA repository](https://github.com/JadanPoll/Frontier.FPGAS_and_ASICs/tree/81b91d30532b7e93897256bc28fa3ecd8e535ea5) — all original reference prose and debugging history, including prior command trees.
+- [Makerchip VizInteract source snapshot](https://github.com/JadanPoll/Research.makerchip_vizinteract/tree/ffade4814becc04764efb544b86c76f01e844c76) — original paths and complete history; all 41 source files imported byte-for-byte.

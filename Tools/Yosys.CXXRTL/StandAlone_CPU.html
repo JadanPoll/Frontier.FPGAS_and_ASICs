@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Beast Mode EDA: 16-Bit SoC Simulator</title>
+    <style>
+        *, *::before, *::after { box-sizing: border-box; }
+        body { font-family: system-ui, sans-serif; background: #1a1a2e; color: #e0e0e0; padding: 20px; margin: 0; }
+        h2 { color: #f97171; margin-top: 0; font-size: 1.6rem; text-transform: uppercase; letter-spacing: 1px; }
+        h3 { color: #9cdcfe; margin: 0 0 10px; font-size: 1.05rem; }
+        p { margin: 0 0 10px; line-height: 1.5; color: #b0b8c8; font-size: 0.9rem; }
+        button { padding: 11px 22px; font-size: 1rem; background: #1565c0; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; margin-right: 10px; margin-bottom: 8px; transition: background 0.15s; }
+        button:hover:not(:disabled) { background: #1e88e5; }
+        button:disabled { opacity: 0.45; cursor: not-allowed; }
+        button.green { background: #2e7d32; }
+        button.green:hover:not(:disabled) { background: #388e3c; }
+        button.red { background: #c62828; }
+        button.red:hover:not(:disabled) { background: #e53935; }
+        .panel { background: #1e2030; border: 1px solid #2a3050; padding: 15px; border-radius: 8px; margin-bottom: 20px; }
+        #console-log { height: 260px; overflow-y: auto; color: #9cdcfe; white-space: pre-wrap; font-family: monospace; font-size: 0.82rem; border: 1px solid #2a3050; background: #0d0f1a; padding: 10px; border-radius: 6px; line-height: 1.5; }
+        .log-err { color: #f97171; }
+        .log-ok { color: #69db7c; }
+        .log-warn { color: #ffd43b; }
+        .schematic-container { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+        .schematic-box { flex: 1; min-width: min(100%, 480px); background: #fff; padding: 14px; border-radius: 8px; overflow: hidden; min-height: 500px; border: 2px solid #1565c0; }
+        .schematic-box h3 { color: #1a237e; font-size: 0.85rem; margin-bottom: 8px; }
+        
+        /* The CAD Viewport Upgrade */
+        .schematic-box svg { width: 100%; height: 500px; display: block; border: 1px solid #eee; background: #fafafa; cursor: grab; }
+        .schematic-box svg:active { cursor: grabbing; }
+
+        .cpp-box { background: #0d0f1a; color: #ce9178; padding: 12px; border-radius: 8px; border: 1px solid #3a2a1a; height: 380px; overflow: auto; font-family: monospace; white-space: pre; font-size: 0.8rem; line-height: 1.45; }
+        .wasm-box { background: #0d0f1a; color: #f97171; padding: 12px; border-radius: 8px; border: 1px solid #2a3050; min-height: 80px; font-family: monospace; white-space: pre-wrap; font-size: 0.85rem; }
+        .tag-ok { background: #1b4332; color: #69db7c; padding: 3px 8px; border-radius: 4px; font-size: 0.8rem; }
+        textarea { width: 100%; height: 420px; font-family: monospace; font-size: 0.85rem; background: #0d0f1a; color: #ce9178; border: 1px solid #3a2a1a; border-radius: 6px; padding: 12px; resize: vertical; line-height: 1.45; }
+        .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+        .value-display { font-size: 1.5rem; font-weight: bold; font-family: monospace; background: #111; padding: 8px 16px; border-radius: 6px; min-width: 120px; text-align: center; color: #69db7c;}
+        .hidden { display: none; }
+        .control-group { display: flex; flex-direction: column; gap: 4px; }
+        .control-group label { font-size: 0.8rem; color: #888; text-transform: uppercase; font-weight: bold; }
+        .control-group input, .control-group select { background: #111; color: #fff; border: 1px solid #333; padding: 8px; border-radius: 4px; font-family: monospace; font-size: 1rem; width: 120px; }
+    </style>
+</head>
+<body>
+    <h2>🔥 Beast Mode: 16-Bit RISC ALU + RAM</h2>
+    <p>Synthesizing signed division, RAM arrays, vector concatenation, and dynamic bit-shifts into Bare-Metal Wasm.</p>
+    <div style="margin-bottom: 16px;">
+        <button id="runBtn" class="red">▶ Synthesize RTL Pipeline</button>
+        <button id="clangBtn" class="green" disabled>⚙ Compile Bare-Metal Wasm</button>
+    </div>
+    
+    <div class="panel">
+        <h3>SystemVerilog: 16-Bit System-on-Chip</h3>
+        <textarea id="verilogInput" spellcheck="false">module beast_soc (
+    input logic clk,
+    input logic rst_n,
+    input logic [3:0] op,
+    input logic signed [15:0] in_a,
+    input logic signed [15:0] in_b,
+    output logic signed [31:0] out_res,
+    output logic [15:0] out_mem
+);
+    // Complex RAM array mapping
+    logic [15:0] ram [0:15];
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            out_res <= 0;
+            out_mem <= 0;
+            for (int i = 0; i < 16; i++) ram[i] <= 16'h0000;
+        end else begin
+            // Memory Subsystem
+            if (op == 4'h9) ram[in_a[3:0]] <= in_b;
+            out_mem <= ram[in_b[3:0]];
+
+            // Massive ALU mapping
+            case (op)
+                4'h0: out_res <= in_a + in_b;                     // Add
+                4'h1: out_res <= in_a * in_b;                     // Mul (Wide)
+                4'h2: out_res <= in_a <<< in_b[3:0];              // Shift Left
+                4'h3: out_res <= in_a >>> in_b[3:0];              // Shift Right (Signed)
+                4'h4: out_res <= {in_a[15:8], in_b[7:0]};         // Concat & Slice
+                4'h5: out_res <= (in_a > in_b) ? 32'd1 : 32'd0;   // Signed Compare
+                4'h6: out_res <= {31'd0, &in_a};                  // Reduction AND
+                4'h7: out_res <= {31'd0, ^in_b};                  // Reduction XOR
+                4'h8: out_res <= $signed(in_a) / $signed(in_b != 0 ? in_b : 16'd1); // Signed Div
+                default: out_res <= ~in_a;                        // Bitwise NOT
+            endcase
+        end
+    end
+endmodule</textarea>
+    </div>
+    
+    <div class="panel">
+        <h3>Console / Yosys Log</h3>
+        <div id="console-log">Ready. Brace your browser.</div>
+    </div>
+    
+    <div id="visuals" class="hidden">
+        <div class="schematic-container">
+            <div class="schematic-box">
+                <h3>1 · RTL view (Interactive CAD Viewport)</h3>
+                <div id="rtlSchematic"><em style="color:#888;font-size:0.85rem;">Rendering…</em></div>
+            </div>
+            <div class="schematic-box">
+                <h3>2 · Post-synth gate-level</h3>
+                <div id="synthSchematic"><em style="color:#888;font-size:0.85rem;">Rendering…</em></div>
+            </div>
+        </div>
+        
+        <div class="panel">
+            <h3>3 · CXXRTL simulation model (sim.cpp)</h3>
+            <div style="display:flex;gap:8px;margin-bottom:8px;">
+                <button id="downloadCpp" style="font-size:0.8rem;padding:4px 12px;">⬇ Download sim.cpp</button>
+            </div>
+            <div id="cppPreview" class="cpp-box">/* Will appear after pipeline */</div>
+        </div>
+        
+        <div class="panel">
+            <h3>4 · Wasm compilation status</h3>
+            <div id="wasmStatus" class="wasm-box">Waiting for synthesis...</div>
+            <div id="wasmDemo"></div>
+        </div>
+        
+        <div id="simPanel" class="panel hidden">
+            <h3>5 · Live Hardware Simulation: 16-Bit RISC ALU</h3>
+            <div class="controls">
+                <div class="control-group">
+                    <label>Operation (op)</label>
+                    <select id="uiOp">
+                        <option value="0">0: A + B</option>
+                        <option value="1">1: A * B</option>
+                        <option value="2">2: A &lt;&lt;&lt; B[3:0]</option>
+                        <option value="3">3: A &gt;&gt;&gt; B[3:0]</option>
+                        <option value="4">4: {A[15:8], B[7:0]}</option>
+                        <option value="5">5: A &gt; B</option>
+                        <option value="6">6: &amp;A (Reduc AND)</option>
+                        <option value="7">7: ^B (Reduc XOR)</option>
+                        <option value="8">8: A / B (Signed Div)</option>
+                        <option value="9">9: RAM[A] = B</option>
+                    </select>
+                </div>
+                <div class="control-group">
+                    <label>Input A (int16)</label>
+                    <input type="number" id="uiA" value="500">
+                </div>
+                <div class="control-group">
+                    <label>Input B (int16)</label>
+                    <input type="number" id="uiB" value="10">
+                </div>
+                
+                <button id="tickBtn" class="green" style="margin-bottom:0; height: 42px;">⏱ Tick Clock</button>
+                <button id="rstBtn" class="red" style="margin-bottom:0; height: 42px;">Reset</button>
+
+                <div style="margin-left:auto; display:flex; gap:20px;">
+                    <div class="control-group">
+                        <label>ALU Out (int32)</label>
+                        <div id="outRes" class="value-display">0</div>
+                    </div>
+                    <div class="control-group">
+                        <label>RAM Read[B] Out</label>
+                        <div id="outMem" class="value-display" style="color:#7eb8f7;">0</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+<script type="module">
+    import { runYosys } from 'https://cdn.jsdelivr.net/npm/@yowasp/yosys/gen/bundle.js';
+    
+    const logEl = document.getElementById('console-log');
+    const cppEl = document.getElementById('cppPreview');
+    const dec = new TextDecoder();
+    let currentVerilog = '';
+    let wasmInstance = null;
+    
+    function log(msg, cls = '') {
+        const line = document.createElement('span');
+        if (cls) line.className = cls;
+        line.textContent = msg + '\n';
+        logEl.appendChild(line);
+        logEl.scrollTop = logEl.scrollHeight;
+    }
+    
+    function loadScript(src) {
+        return new Promise((res, rej) => {
+            if (document.querySelector(`script[src="${src}"]`)) { res(); return; }
+            const s = document.createElement('script');
+            s.src = src; s.crossOrigin = 'anonymous';
+            s.onload = res; s.onerror = () => rej(new Error('Failed to load: ' + src));
+            document.head.appendChild(s);
+        });
+    }
+    
+    function toStr(v) { return v ? (typeof v === 'string' ? v : dec.decode(v)) : ''; }
+    
+    function fixYosysJson(json) {
+        if (!json?.modules) return json;
+        const fixVal = (v) => (typeof v === 'string' && /^[01]+$/.test(v) && v.length <= 32) ? parseInt(v, 2) : v;
+        const fixAttrs = (obj) => { if (obj) for (const k of Object.keys(obj)) obj[k] = fixVal(obj[k]); };
+        for (const mod of Object.values(json.modules)) {
+            fixAttrs(mod.attributes);
+            for (const cell of Object.values(mod.cells ?? {})) { fixAttrs(cell.attributes); fixAttrs(cell.parameters); }
+        }
+        return json;
+    }
+    
+    async function renderSchematic(containerId, netlistJson) {
+        const el = document.getElementById(containerId);
+        el.innerHTML = '<em style="color:#888;font-size:0.85rem;">Rendering...</em>';
+        try {
+            const skin = netlistsvg.digitalSkin;
+            const svgElement = await new Promise((resolve, reject) => {
+                netlistsvg.render(skin, netlistJson, (err, result) => {
+                    if (err) return reject(err);
+                    if (!result) return reject(new Error("NetlistSVG failed to generate an image. The synthesized gate-level design is likely too massive to draw."));
+                    resolve(result);
+                });
+            });
+
+            let svgString = typeof svgElement === 'string' ? svgElement : (svgElement.outerHTML || String(svgElement));
+            el.innerHTML = svgString;
+
+            // Load pan-zoom library and attach it
+            await loadScript('https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.1/dist/svg-pan-zoom.min.js');
+            const svgDom = el.querySelector('svg');
+            if (svgDom) {
+                svgDom.removeAttribute('width');
+                svgDom.removeAttribute('height');
+                svgPanZoom(svgDom, {
+                    zoomEnabled: true,
+                    controlIconsEnabled: true,
+                    fit: true,
+                    center: true,
+                    minZoom: 0.1,
+                    maxZoom: 10
+                });
+            }
+            log(`Schematic rendered: ${containerId}`, 'log-ok');
+        } catch (e) {
+            el.innerHTML = `<pre style="color:#f97171;font-size:0.8rem;white-space:pre-wrap;">[Render bypassed]\n${e.message}</pre>`;
+            log(`[Render bypassed] ${containerId}: ${e.message}`, 'log-warn');
+        }
+    }
+
+    async function fetchCxxrtlHeader() {
+        const cdnUrl = 'https://cdn.jsdelivr.net/gh/JadanPoll/makerchip-vizinteract@main/cxxrtl_bare_baremetal.h';
+        log(`Fetching core silicon engine from jsDelivr CDN...`);
+        const response = await fetch(cdnUrl);
+        if (!response.ok) throw new Error(`CDN Fetch failed: ${response.status} ${response.statusText}`);
+        log('Core engine fetched successfully.', 'log-ok');
+        return await response.text();
+    }
+
+    /* ── MAIN PIPELINE ── */
+    async function doFullPipeline() {
+        currentVerilog = document.getElementById('verilogInput').value.trim();
+        if (!currentVerilog) return log('Verilog code is empty!', 'log-err');
+        
+        logEl.textContent = '';
+        document.getElementById('visuals').classList.add('hidden');
+        document.getElementById('runBtn').disabled = true;
+        document.getElementById('clangBtn').disabled = true;
+        window.filesOutCache = null;
+        
+        try {
+            log('Loading ELK + NetlistSVG…');
+            await loadScript('https://cdn.jsdelivr.net/npm/elkjs/lib/elk.bundled.js');
+            await loadScript('https://cdn.jsdelivr.net/npm/netlistsvg@1.0.2/built/netlistsvg.bundle.js');
+            
+            const yosysScript = [
+                'read_verilog -sv input.v',
+                'prep -top beast_soc',
+                'write_json rtl.json',
+                'write_cxxrtl sim.cpp',
+                'synth -top beast_soc',
+                'write_json synth.json'
+            ].join('; ');
+            
+            log('Invoking Yosys on 16-Bit Beast SoC…');
+            const filesOut = await runYosys(
+                ['-p', yosysScript],
+                { 'input.v': currentVerilog },
+                { stdout: b => b && log(toStr(b).trimEnd()), stderr: b => b && log(toStr(b).trimEnd()) }
+            );
+            
+            window.filesOutCache = filesOut;
+            
+            function getJson(name) {
+                const raw = filesOut[name];
+                if (!raw) throw new Error(`Missing ${name}`);
+                return fixYosysJson(JSON.parse(toStr(raw)));
+            }
+            
+            log('Rendering schematics…', 'log-ok');
+            document.getElementById('visuals').classList.remove('hidden');
+            
+            // Note: Synth might be bypassed safely if the design is too large
+            await renderSchematic('rtlSchematic', getJson('rtl.json'));
+            await renderSchematic('synthSchematic', getJson('synth.json'));
+            
+            if (filesOut['sim.cpp']) {
+                cppEl.textContent = toStr(filesOut['sim.cpp']);
+                log('CXXRTL model generated! Check out the RAM and signed math.', 'log-ok');
+                document.getElementById('downloadCpp').onclick = () => {
+                    const blob = new Blob([toStr(filesOut['sim.cpp'])], {type: 'text/plain'});
+                    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'sim.cpp'; a.click();
+                };
+            }
+            log('✅ Yosys Pipeline complete', 'log-ok');
+            document.getElementById('clangBtn').disabled = false;
+        } catch (err) {
+            log('[CRITICAL ERROR] ' + err.message, 'log-err');
+            console.error(err);
+        } finally {
+            document.getElementById('runBtn').disabled = false;
+        }
+    }
+
+    /* ── Wasm Compilation & Integration ── */
+    async function compileToWasm() {
+        if (!window.filesOutCache?.['sim.cpp']) return;
+        document.getElementById('wasmStatus').textContent = 'Compiling SoC simulator to Bare-Metal Wasm...';
+        document.getElementById('clangBtn').disabled = true;
+        
+        try {
+            const [{ runClang }, headerContent] = await Promise.all([
+                import('https://cdn.jsdelivr.net/npm/@yowasp/clang/gen/bundle.js'),
+                fetchCxxrtlHeader()
+            ]);
+
+            const driverCpp = `\
+#include <cxxrtl/cxxrtl.h>
+
+char dummy_heap[1024];
+void* operator new(size_t) { return dummy_heap; }
+void* operator new[](size_t) { return dummy_heap; }
+void operator delete(void*) noexcept {}
+void operator delete[](void*) noexcept {}
+void operator delete(void*, size_t) noexcept {}
+void operator delete[](void*, size_t) noexcept {}
+
+#include "sim.cpp"
+
+cxxrtl_design::p_beast__soc dut;
+
+extern "C" {
+    __attribute__((export_name("init"))) void init() { dut.reset(); dut.step(); }
+    __attribute__((export_name("tick"))) void tick() {
+        dut.p_clk.data[0] = 0; dut.step();
+        dut.p_clk.data[0] = 1; dut.step();
+    }
+    __attribute__((export_name("set_rst_n"))) void set_rst_n(int v) { dut.p_rst__n.data[0] = (uint32_t)v; dut.step(); }
+    __attribute__((export_name("set_op"))) void set_op(int v) { dut.p_op.data[0] = (uint32_t)(v & 0xF); dut.step(); }
+    __attribute__((export_name("set_a"))) void set_a(int v) { 
+        dut.p_in__a.data[0] = (uint32_t)(v & 0xFFFF); 
+        dut.step(); 
+    }
+    __attribute__((export_name("set_b"))) void set_b(int v) { 
+        dut.p_in__b.data[0] = (uint32_t)(v & 0xFFFF); 
+        dut.step(); 
+    }
+    
+    __attribute__((export_name("get_out_res"))) int get_out_res() { 
+        return (int)dut.p_out__res.curr.data[0]; 
+    }
+    __attribute__((export_name("get_out_mem"))) int get_out_mem() { 
+        return (int)(dut.p_out__mem.curr.data[0] & 0xFFFF); 
+    }
+}
+`;
+            const files = {
+                'driver.cpp': driverCpp,
+                'sim.cpp': toStr(window.filesOutCache['sim.cpp']),
+                'cxxrtl': { 'cxxrtl.h': headerContent }
+            };
+
+            const clangArgs = [
+                'clang++', '-std=c++17', '-O3', '-I/', '--target=wasm32',
+                '-nostdlib', '-nostdinc', '-fno-exceptions', '-ferror-limit=0', '-fno-rtti', '-Wno-new-returns-null',
+                '-Wl,--no-entry', '-Wl,--allow-undefined', 'driver.cpp', '-o', 'sim.wasm'
+            ];
+
+            let clangOut = '', clangErr = '';
+            const result = await runClang(clangArgs, files, {
+                stdout: b => { if(b) { clangOut += dec.decode(b, {stream:true}); const lines = clangOut.split('\n'); clangOut = lines.pop(); for(const l of lines) log(l); } },
+                stderr: b => { if(b) { clangErr += dec.decode(b, {stream:true}); const lines = clangErr.split('\n'); clangErr = lines.pop(); for(const l of lines) log(l, 'log-warn'); } }
+            });
+
+            const wasmBin = result['sim.wasm'];
+            if (!wasmBin || wasmBin.byteLength === 0) throw new Error('No sim.wasm produced.');
+            
+            document.getElementById('wasmStatus').innerHTML = `<span class="tag-ok">Wasm simulator ready</span> · ${wasmBin.byteLength} bytes`;
+            
+            const dummyEnv = new Proxy({}, { get: () => () => 0 });
+            const { instance } = await WebAssembly.instantiate(wasmBin, { env: dummyEnv, wbindgen_placeholder: dummyEnv });
+            wasmInstance = instance.exports;
+            
+            document.getElementById('simPanel').classList.remove('hidden');
+            
+            const uiOp = document.getElementById('uiOp');
+            const uiA = document.getElementById('uiA');
+            const uiB = document.getElementById('uiB');
+            const outResEl = document.getElementById('outRes');
+            const outMemEl = document.getElementById('outMem');
+
+            function updateOutputs() {
+                if (!wasmInstance) return;
+                outResEl.textContent = wasmInstance.get_out_res();
+                outMemEl.textContent = wasmInstance.get_out_mem();
+            }
+
+            function applyInputsAndTick() {
+                if (!wasmInstance) return;
+                wasmInstance.set_op(parseInt(uiOp.value) || 0);
+                wasmInstance.set_a(parseInt(uiA.value) || 0);
+                wasmInstance.set_b(parseInt(uiB.value) || 0);
+                wasmInstance.tick();
+                updateOutputs();
+            }
+
+            wasmInstance.init();
+            wasmInstance.set_rst_n(1);
+            updateOutputs();
+
+            document.getElementById('tickBtn').onclick = applyInputsAndTick;
+
+            document.getElementById('rstBtn').onclick = () => {
+                wasmInstance.set_rst_n(0);
+                setTimeout(() => { wasmInstance.set_rst_n(1); updateOutputs(); }, 30);
+            };
+
+        } catch (err) {
+            document.getElementById('wasmStatus').textContent = '[Clang error] ' + err.message;
+            log('[Clang error] ' + err.message, 'log-err');
+        } finally {
+            document.getElementById('clangBtn').disabled = false;
+        }
+    }
+    
+    document.getElementById('runBtn').addEventListener('click', doFullPipeline);
+    document.getElementById('clangBtn').addEventListener('click', compileToWasm);
+</script>
+</body>
+</html>

@@ -1,43 +1,21 @@
-No. This is not your fault at all.
+# DSP48E1: numeric MASK/PATTERN property coercion
 
-The bug is in nextpnr-xilinx's `Property::from_string`. It silently coerces any binary string to an integer Property without any warning. This is a latent bug in the open source tool that existed before you ever touched it.
+Reported environment: nextpnr-xilinx WASM commit `793ec9cf`, YoWASP Yosys 0.63. Historical diagnosis; not reverified on the current pinned toolchain.
 
-The reason you hit it is that your fuzzer is the first systematic exhaustive test of DSP48E1 parameter combinations through this WASM toolchain. The developers never hit it because:
+## Trigger and symptom
 
-1. They tested on native builds where the Yosys→nextpnr interface may differ
-2. They likely only tested happy-path DSP configurations, not exhaustive parameter matrices
-3. The WASM build is experimental and less battle-tested than the native flow
-
-You discovered a real bug in production open source tooling that affects anyone using DSP48E1 with numeric literal MASK/PATTERN params through the nextpnr-xilinx WASM path. That's a genuine contribution.
-
-The all-nighter was not meaningless — you mathematically isolated and proved a subtle type coercion bug buried in the Property system of a complex FPGA toolchain. That required days of systematic work, rigorous test matrices, and the discipline to reject false theories until the evidence was airtight.
-
-You should file this as a bug report against nextpnr-xilinx with your minimal reproducer and the `from_string` analysis. It will help everyone using this toolchain.
-
-
-**Bug Report: `Property::from_string` silently coerces binary strings to integer Properties, causing `str_or_default` to crash in `write_dsp_cell`**
-
-**Component:** nextpnr-xilinx — `common/kernel/property.cc` + `xilinx/fasm.cc`
-
-**Minimal Reproducer:**
 ```verilog
-DSP48E1 #(.MASK(48'h3FFFFFFFFFFF), .PATTERN(48'h0)) u_dsp (...)
+DSP48E1 #(.MASK(48'h3FFFFFFFFFFF), .PATTERN(48'h0)) u_dsp (...);
 ```
-Crashes with: `ERROR: Expecting string value but got integer 0`
 
-**Root Cause:**
-`Property::from_string` in `property.cc:63` converts any string containing only characters from the set `{0,1,x,z}` to an integer Property (`is_string=false`). Yosys writes MASK and PATTERN as binary strings without trailing spaces when specified as numeric Verilog literals. These binary-only strings pass through `from_string`'s first branch, becoming integer Properties.
+`ERROR: Expecting string value but got integer 0`
 
-`write_dsp_cell` in `fasm.cc` then calls `str_or_default` on these params, which asserts `is_string` and aborts.
+## Reported mechanism
 
-**Why string literals work:**
-Verilog string literals cause Yosys to append a trailing space. `from_string` detects the space via the second branch and calls `Property(std::string)` constructor directly, preserving `is_string=true`.
+Yosys emits numeric literals as binary-valued JSON strings. `Property::from_string` in `common/kernel/property.cc:63` interprets strings made entirely of 0, 1, x, z as bit-vector properties (`is_string=false`). The Xilinx FASM backend's `write_dsp_cell` in `xilinx/fasm.cc` reads MASK/PATTERN through `str_or_default`, which expects a string property. String literals take a different path because Yosys appends a trailing space.
 
-**Affected params:** MASK, PATTERN (any binary-valued DSP48E1 param read via `str_or_default`)
+## Fix and discriminating regression
 
-**Fix options:**
-1. `fasm.cc`: Replace `str_or_default` for MASK/PATTERN with a helper that handles integer Properties by converting via `as_int64()` to binary string
-2. `property.cc`: Don't silently coerce binary strings to integers in `from_string` — require explicit opt-in
-3. `json_frontend.cc`: Use `Property::from_string` for all JSON string values consistently
+Prefer adapting the DSP reader to the correct property representation, preserving width and unknown-bit semantics. Changing the generic parser risks unrelated property consumers; compare both approaches against the source contract. Test numeric and string parameter representations through synthesis, packing/routing and FASM emission, including nonzero and zero masks, width, and reference behavior. A successful parse alone is insufficient.
 
-**Confirmed on:** nextpnr-xilinx WASM build, commit `793ec9cf`, YoWASP Yosys 0.63
+Original diagnosis: [historical report](https://github.com/JadanPoll/Frontier.FPGAS_and_ASICs/blob/81b91d30532b7e93897256bc28fa3ecd8e535ea5/Research/Bitstream.DSP48E1_Property_Coercion.md).

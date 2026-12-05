@@ -11,7 +11,7 @@ A cumulative FPGA and ASIC engineering laboratory. Own the whole stack: digital 
 | [EDA](EDA/) | [Vivado synthesis](EDA/Vivado.Synthesis.md) · [XDC](EDA/Vivado.XDC.md) · [Tcl](EDA/Vivado.Tcl.md) · [Vitis](EDA/Vitis.XSCT_XSDB.md) · [nextpnr internals](EDA/nextpnr.Xilinx_Internals.md) · [Makerchip VizJS](EDA/Makerchip.VizJS.md) · [TLV/M5](EDA/Makerchip.TLV_M5.md) |
 | [Designs](Designs/) | [SERV processor](Designs/Processor.SERV/) · [display/HDMI](Designs/Graphics.Display/) · [FPGA examples](PRODUCTION_GRADE/DEFAULTS/) · [advanced examples](PRODUCTION_GRADE/TESTS/) |
 | [Tools](Tools/) | [VizInteract](Tools/Makerchip.VizInteract/) · [Yosys CXXRTL browser simulation](Tools/Yosys.CXXRTL/) |
-| [Research](Research/) | [browser build findings](Research/EDA.Browser_Build_Findings.md) · [IDE findings](Research/EDA.Browser_IDE_Findings.md) · [research hypotheses](Research/EDA.Browser_Toolchain.md) · [bitstream fuzzing](Research/Bitstream.ZeroLabs_Fuzzer.md) · [DSP48E1 failure](Research/Bitstream.DSP48E1_Property_Coercion.md) |
+| [Research](Research/) | [FPGA research](Research/FPGA.Research.md) · [ASIC research](Research/ASIC.Research.md) · [browser build findings](Research/EDA.Browser_Build_Findings.md) · [IDE findings](Research/EDA.Browser_IDE_Findings.md) · [research hypotheses](Research/EDA.Browser_Toolchain.md) · [bitstream fuzzing](Research/Bitstream.ZeroLabs_Fuzzer.md) · [DSP48E1 failure](Research/Bitstream.DSP48E1_Property_Coercion.md) |
 | Implementations and evidence | [ZeroLabs IDE](FINAL/index.html) · [FPGA runtime](PRODUCTION_GRADE/) · [Frontier toolchain](frontier/) · [golden artifacts](gold/) · [tests](tests/) · [CI](.github/workflows/) |
 
 ## Engineering stack
